@@ -1,3 +1,4 @@
+#include <vector>
 // Android Win32 layer: files, paths, directory search, INI files, file mappings.
 //
 // Paths: the runtime builds Windows paths ("C:\\...", "<exe folder>\\game\\...", %LOCALAPPDATA%).
@@ -245,6 +246,22 @@ extern "C" BOOL ReadFile(HANDLE h, LPVOID buffer, DWORD size, LPDWORD read, LPOV
     {
         const ssize_t r = ov ? pread(f->fd, static_cast<char*>(buffer) + done, size - done, off_t((uint64_t(ov->OffsetHigh) << 32 | ov->Offset) + done))
                              : ::read(f->fd, static_cast<char*>(buffer) + done, size - done);
+        if (r < 0 && errno == EFAULT)
+        {
+            // r35: the destination is write-protected - a guest page armed for write watching (the texture cache's
+            // dirty tracking) or held by a frame in flight. Windows' kernel writes such pages and records them; read()
+            // here refuses (EFAULT) and the game got a failed or short read. Read into a bounce buffer and copy: the
+            // copy faults through the normal handlers, which open the page and mark it written.
+            const size_t want = std::min<size_t>(size - done, 1u << 20);
+            std::vector<char> bounce(want);
+            const ssize_t n = ov ? pread(f->fd, bounce.data(), want, off_t((uint64_t(ov->OffsetHigh) << 32 | ov->Offset) + done))
+                                 : ::read(f->fd, bounce.data(), want);
+            if (n < 0) { if (errno == EINTR) continue; SetErrno(errno); return FALSE; }
+            if (n == 0) break;
+            std::memcpy(static_cast<char*>(buffer) + done, bounce.data(), size_t(n));
+            done += size_t(n);
+            continue;
+        }
         if (r < 0) { if (errno == EINTR) continue; SetErrno(errno); return FALSE; }
         if (r == 0) break;
         done += size_t(r);

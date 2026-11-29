@@ -77,6 +77,27 @@ public class GameActivity extends SDLActivity {
         }
     }
 
+    // r35: a physical controller (gamepad / joystick) hides the touch pad; touching the screen shows it again.
+    private static boolean isPad(int source) {
+        return (source & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
+            || (source & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK;
+    }
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        if (overlay != null && isPad(e.getSource()) && overlay.getVisibility() == View.VISIBLE) overlay.setVisibility(View.GONE);
+        return super.dispatchKeyEvent(e);
+    }
+    @Override
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent e) {
+        if (overlay != null && isPad(e.getSource()) && overlay.getVisibility() == View.VISIBLE) overlay.setVisibility(View.GONE);
+        return super.dispatchGenericMotionEvent(e);
+    }
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        if (overlay != null && overlay.getVisibility() != View.VISIBLE) overlay.setVisibility(View.VISIBLE);
+        return super.dispatchTouchEvent(e);
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);

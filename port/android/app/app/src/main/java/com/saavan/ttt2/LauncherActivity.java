@@ -181,13 +181,18 @@ public class LauncherActivity extends Activity {
             edge.setColor(edgeColor);
             line.setStyle(Paint.Style.STROKE);
             line.setStrokeWidth(1.5f);
-            line.setColor(Color.argb(70, 220, 224, 235));
+            line.setColor(Color.argb(95, 235, 238, 255));
         }
         @Override public void draw(Canvas c) {
             float w = getBounds().width(), h = getBounds().height();
             Path p = new Path();
             p.moveTo(slant, 0); p.lineTo(w, 0); p.lineTo(w - slant, h); p.lineTo(0, h); p.close();
             c.drawPath(p, fill);
+            // r35: glass sheen on the upper half
+            Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
+            sheen.setShader(new android.graphics.LinearGradient(0, 0, 0, h * 0.6f, Color.argb(46, 255, 255, 255), Color.argb(0, 255, 255, 255),
+                android.graphics.Shader.TileMode.CLAMP));
+            c.drawPath(p, sheen);
             c.drawPath(p, line);
             Path e = new Path();
             float ew = slant * 0.55f + 6;
@@ -276,6 +281,8 @@ public class LauncherActivity extends Activity {
     }
 
     // ================================================================ root and home
+    private View aurora;
+
     private View buildRoot() {
         root = new FrameLayout(this);
         root.setBackgroundColor(INK);
@@ -297,6 +304,20 @@ public class LauncherActivity extends Activity {
         bottom.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
             new int[] { Color.argb(220, 6, 5, 10), Color.argb(0, 6, 5, 10) }));
         root.addView(bottom, flp(-1, dp(90), Gravity.BOTTOM));
+
+        // r35: colourful aurora (slow drift) and, on the sub-pages, the art blurred behind glass.
+        aurora = new View(this);
+        aurora.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[] {
+            Color.argb(70, 120, 40, 220), Color.argb(0, 0, 0, 0), Color.argb(60, 230, 30, 70), Color.argb(0, 0, 0, 0), Color.argb(70, 30, 120, 255) }));
+        aurora.setAlpha(0.55f);
+        root.addView(aurora, flp(-1, -1, Gravity.FILL));
+        if (!noAnim()) {
+            ObjectAnimator au = ObjectAnimator.ofFloat(aurora, View.ALPHA, 0.35f, 0.75f);
+            au.setDuration(6000);
+            au.setRepeatCount(ObjectAnimator.INFINITE);
+            au.setRepeatMode(ObjectAnimator.REVERSE);
+            au.start();
+        }
 
         // Light streaks sweeping across (transform + opacity only).
         int[][] streakColors = { { RED, 0 }, { SILVER, 0 }, { BLUE, 0 } };
@@ -390,6 +411,20 @@ public class LauncherActivity extends Activity {
         menuItems.clear();
         menuItems.add(playItem); menuItems.add(isoItem); menuItems.add(tuItem); menuItems.add(options); menuItems.add(updates); menuItems.add(credits);
         playItem.title.setLetterSpacing(0.14f);
+        // r35: a soft light sweeping across PLAY.
+        if (!noAnim()) {
+            View shine = new View(this);
+            shine.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] { Color.argb(0, 255, 255, 255), Color.argb(70, 255, 255, 255), Color.argb(0, 255, 255, 255) }));
+            shine.setRotation(18f);
+            playItem.addView(shine, new FrameLayout.LayoutParams(dp(46), -1));
+            ObjectAnimator sweep = ObjectAnimator.ofFloat(shine, View.TRANSLATION_X, -dp(90), dp(panelW + 90));
+            sweep.setDuration(3600);
+            sweep.setStartDelay(1200);
+            sweep.setRepeatCount(ObjectAnimator.INFINITE);
+            sweep.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+            sweep.start();
+        }
 
         panel.addView(playItem, llp(dp(panelW), dp(56 * k), Math.round(6 * k)));
         LinearLayout row1 = new LinearLayout(this);
@@ -580,10 +615,20 @@ public class LauncherActivity extends Activity {
     }
 
     /** Page change: the old page slides out to the left and fades, the new one slides in from the right. */
+    // r35: the art blurs behind the glass pages (Android 12+), sharp again on the home screen.
+    private void glassBackground(boolean on) {
+        if (bg == null || android.os.Build.VERSION.SDK_INT < 31) return;
+        try {
+            if (on) bg.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(dp(18), dp(18), android.graphics.Shader.TileMode.CLAMP));
+            else bg.setRenderEffect(null);
+        } catch (Throwable ignored) {}
+    }
+
     private void showPage(View next) {
         if (next == current) return;
         final View old = current;
         current = next;
+        glassBackground(next != home);
         if (next.getParent() == null) pages.addView(next, flp(-1, -1, Gravity.FILL));
         if (noAnim()) {
             if (old != home) pages.removeView(old); else old.setVisibility(View.GONE);
@@ -676,11 +721,12 @@ public class LauncherActivity extends Activity {
         });
     }
 
+    // r35: frosted glass - a light top-left sheen over a tinted dark body, a fine bright rim, rounded corners.
     private GradientDrawable panel(int alpha) {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(Color.argb(alpha, 14, 12, 20));
-        g.setStroke(dp(1), Color.argb(60, 220, 224, 235));
-        g.setCornerRadius(dp(4));
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[] {
+            Color.argb(Math.min(255, alpha * 3 / 4), 52, 46, 78), Color.argb(alpha * 2 / 3, 20, 18, 34), Color.argb(alpha, 12, 10, 20) });
+        g.setStroke(dp(1), Color.argb(80, 255, 255, 255));
+        g.setCornerRadius(dp(16));
         return g;
     }
 
@@ -1431,20 +1477,35 @@ public class LauncherActivity extends Activity {
         installBar.setProgress(0);
         showInstallPanel(true);
         refresh();
+        // r35: the build never calls back into Java; the UI polls its progress.
+        final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+        final boolean[] finished = { false };
+        final Runnable poll = new Runnable() {
+            @Override public void run() {
+                if (finished[0]) return;
+                long v = 0;
+                try { v = Native.shaderProgress(); Native.cancelShaders(cancel); } catch (Throwable ignored) {}
+                long done = v >>> 32, total = v & 0xFFFFFFFFL;
+                if (total > 0) {
+                    int pct = (int) Math.min(100, done * 100 / total);
+                    installBar.setProgress(pct);
+                    installText.setText((done >= total ? "Finishing up... " : "Building shaders: " + done + " / " + total)
+                        + "\nOne time only. Keep the app open - it continues where it stopped.");
+                }
+                ui.postDelayed(this, 300);
+            }
+        };
+        ui.postDelayed(poll, 300);
         new Thread(() -> {
             String error;
             try {
-                error = Native.buildShaders(dataRoot(this), new Native.Listener() {
-                    @Override public void progress(int percent, String text) {
-                        runOnUiThread(() -> { installBar.setProgress(percent); installText.setText(text + "\nOne time only. Keep the app open - it continues where it stopped."); });
-                    }
-                    @Override public boolean cancelled() { return cancel; }
-                });
+                error = Native.buildShaders(dataRoot(this), null);
             } catch (Throwable t) {
                 error = t.toString();
             }
             final String err = error;
-            runOnUiThread(() -> {
+            ui.post(() -> {
+                finished[0] = true;
                 installing = false;
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 showInstallPanel(false);

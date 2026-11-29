@@ -419,32 +419,38 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_saavan_ttt2_Native_install(JNIEnv*
 // shader took 28 s on a phone). Resumable: shaders already in the cache are skipped. Null = done, else the error.
 extern int GpuPrebuildShadersProgress(const std::vector<std::filesystem::path>& files, unsigned threads,
                                       bool (*progress)(void* user, size_t done, size_t total), void* user);
-extern "C" JNIEXPORT jstring JNICALL Java_com_saavan_ttt2_Native_buildShaders(JNIEnv* env, jclass, jstring jroot, jobject listener)
+// r35: progress through atomics the launcher polls (Native.shaderProgress / cancelShaders) - no Java calls from inside
+// the build. The JNI progress callback crashed in ART on Android 16 (vivo V2544: "Failed to recognize implicit suspend
+// check ... thread state = Native" in Activity.runOnUiThread on the ttt2-shaders thread), and the launcher could be
+// left at "PLEASE WAIT" when the last callback was lost.
+static std::atomic<uint64_t> g_shaderDone{0}, g_shaderTotal{0};
+static std::atomic<bool> g_shaderCancel{false};
+extern "C" JNIEXPORT jlong JNICALL Java_com_saavan_ttt2_Native_shaderProgress(JNIEnv*, jclass)
+{
+    return jlong((g_shaderDone.load() & 0xFFFFFFFFull) << 32 | (g_shaderTotal.load() & 0xFFFFFFFFull));
+}
+extern "C" JNIEXPORT void JNICALL Java_com_saavan_ttt2_Native_cancelShaders(JNIEnv*, jclass, jboolean on) { g_shaderCancel = on == JNI_TRUE; }
+
+extern "C" JNIEXPORT jstring JNICALL Java_com_saavan_ttt2_Native_buildShaders(JNIEnv* env, jclass, jstring jroot, jobject)
 {
     const char* c = env->GetStringUTFChars(jroot, nullptr);
     std::string root(c ? c : "");
     if (c) env->ReleaseStringUTFChars(jroot, c);
     while (root.size() > 1 && root.back() == '/') root.pop_back();
     setenv("LOCALAPPDATA", root.c_str(), 1);          // the game's cache: <root>/TTT2Recomp/shadercache
-    struct Ctx { JNIEnv* env; jobject listener; jmethodID progress, cancelled; } ctx{ env, listener, nullptr, nullptr };
-    jclass cls = env->GetObjectClass(listener);
-    ctx.progress = env->GetMethodID(cls, "progress", "(ILjava/lang/String;)V");
-    ctx.cancelled = env->GetMethodID(cls, "cancelled", "()Z");
-    auto cb = [](void* user, size_t done, size_t total) -> bool {
-        Ctx& x = *static_cast<Ctx*>(user);
-        char text[96];
-        std::snprintf(text, sizeof(text), "Building shaders: %zu / %zu", done, total);
-        jstring js = x.env->NewStringUTF(text);
-        x.env->CallVoidMethod(x.listener, x.progress, jint(total ? done * 100 / total : 0), js);
-        x.env->DeleteLocalRef(js);
-        return x.env->CallBooleanMethod(x.listener, x.cancelled) != JNI_TRUE;
+    g_shaderDone = 0; g_shaderTotal = 0; g_shaderCancel = false;
+    auto cb = [](void*, size_t done, size_t total) -> bool {
+        g_shaderDone = done;
+        g_shaderTotal = total;
+        return !g_shaderCancel.load();
     };
+    void* ctx = nullptr;
     const std::string game = root + "/game";
     // All cores but one: the launcher stays responsive.
     const long cores = sysconf(_SC_NPROCESSORS_ONLN);
     const unsigned threads = unsigned(cores > 2 ? cores - 1 : 1);
     std::fprintf(stderr, "[shaders] building from %s on %u threads\n", game.c_str(), threads);
-    const int rc = GpuPrebuildShadersProgress({ game + "/data002.bin", game + "/data003.bin", game + "/tekken.img" }, threads, cb, &ctx);
+    const int rc = GpuPrebuildShadersProgress({ game + "/data002.bin", game + "/data003.bin", game + "/tekken.img" }, threads, cb, ctx);
     if (rc == 0) return nullptr;
     char err[96];
     std::snprintf(err, sizeof(err), rc == 6 ? "Stopped - it continues where it left off next time." : "Shader build failed (code %d).", rc);

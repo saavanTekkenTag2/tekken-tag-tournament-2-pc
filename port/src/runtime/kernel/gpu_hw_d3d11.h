@@ -1809,10 +1809,46 @@ public:
                 std::fprintf(stderr, "[gpu-hw] cpu-read writeback dest=%08X %ux%u swapRB=%d rg16f=%d depth=%d\n",
                              rs, r.pitch, r.height, int(r.swapRB), int(r.rg16f), int(r.depth));
             }
+#ifdef __ANDROID__
+            if (r.pitch == 1024 && r.height == 1024 && px.size() >= size_t(1024) * 1024) DumpBake(px);
+#endif
             Scatter(rs, r, px, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         }
         return pending;
     }
+
+#ifdef __ANDROID__
+    // r35 diagnostic: the first costume bakes the CPU reads back (1024x1024), halved, as BMPs in TTT2Recomp/bakes
+    // (SAVE LOGS takes them): what the game got back when a costume came out white or in the wrong colours.
+    static void DumpBake(const std::vector<uint32_t>& px)
+    {
+        static std::atomic<int> n{0};
+        const int k = n.fetch_add(1);
+        if (k >= 12) return;
+        const char* root = std::getenv("LOCALAPPDATA");
+        if (!root) return;
+        const std::string dir = std::string(root) + "/TTT2Recomp/bakes";
+        if (k == 0) { std::error_code ec; std::filesystem::remove_all(dir, ec); std::filesystem::create_directories(dir, ec); }
+        char name[64];
+        std::snprintf(name, sizeof(name), "/bake_%02d.bmp", k);
+        FILE* f = std::fopen((dir + name).c_str(), "wb");
+        if (!f) return;
+        const int W = 512, H = 512;
+        const uint32_t imageBytes = uint32_t(W) * H * 4, fileBytes = 54 + imageBytes;
+        uint8_t hdr[54] = { 'B', 'M' };
+        auto put32 = [&](int at, uint32_t v) { for (int i = 0; i < 4; ++i) hdr[at + i] = uint8_t(v >> (8 * i)); };
+        put32(2, fileBytes); put32(10, 54); put32(14, 40); put32(18, uint32_t(W)); put32(22, uint32_t(-H));
+        hdr[26] = 1; hdr[28] = 32; put32(34, imageBytes);
+        std::fwrite(hdr, 1, sizeof(hdr), f);
+        std::vector<uint32_t> row(W);
+        for (int y = 0; y < H; ++y)
+        {
+            for (int x = 0; x < W; ++x) row[x] = px[size_t(y) * 2 * 1024 + size_t(x) * 2] | 0xFF000000u;
+            std::fwrite(row.data(), 4, W, f);
+        }
+        std::fclose(f);
+    }
+#endif
 
     // After a pending WriteBackRange: the fence value its copies complete at (0: poll instead).
     ComPtr<ID3D11Fence> PendingFence(uint64_t& value) const { value = pendingFence_; return value ? readbackFence_ : nullptr; }

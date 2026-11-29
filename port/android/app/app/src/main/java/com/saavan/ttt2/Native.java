@@ -22,7 +22,10 @@ public final class Native {
     public static native String installDlc(String folder, String root, Listener listener);
 
     /** r23: every game shader compiled into the cache ahead of time. Null = done, else the error / "stopped". */
-    public static native String buildShaders(String root, Listener listener);
+    public static native String buildShaders(String root, Listener listener);   // r35: listener unused (may be null)
+    /** r35: shader build progress, done << 32 | total. */
+    public static native long shaderProgress();
+    public static native void cancelShaders(boolean cancel);
 
     /** On-screen controls: XInput button bits, sticks -32768..32767, triggers 0..255. */
     public static native void setTouchPad(int buttons, int lx, int ly, int rx, int ry, int lt, int rt);

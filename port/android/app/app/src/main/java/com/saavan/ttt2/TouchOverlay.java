@@ -7,6 +7,7 @@ import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -15,147 +16,151 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * On-screen pad drawn over the game (r23 redesign). Left: joystick (d-pad bits + left stick). Right: face buttons in the
- * Xbox diamond and colours (Y yellow top, A green bottom, X blue left, B red right), shoulders and triggers above,
- * Back/Start at the top middle. Fed to XInput slot 0 through Native.setTouchPad.
+ * On-screen pad drawn over the game (r35: every control on its own, the way handheld-console emulators lay theirs out).
  *
- * Four groups - STICK, BUTTONS, SHOULDERS, MENU - each with its own position, size and opacity (prefs tc_<group>_x/y/s/a,
- * set in ControlsEditorActivity; the whole pad's opacity and size from OPTIONS > CONTROLS multiply them).
- * Press feedback: the button brightens, shrinks a little and a glow ring opens (animated per frame, ~150 ms).
+ * Eleven controls - MOVE (an analog stick or an 8-way D-pad), A B X Y, LB RB LT RT, START, BACK - each with its own
+ * position, size, opacity and on/off (prefs te_<key>_x/y/s/a/v; x/y are offsets from the default place as a fraction of
+ * the screen). ControlsEditorActivity moves them (drag, snap to a grid), sizes and hides them. The whole pad's size and
+ * opacity from OPTIONS > CONTROLS multiply in. Fed to XInput slot 0 through Native.setTouchPad; a physical controller
+ * works too (SDL, the same XInput slot).
  */
 public class TouchOverlay extends View {
     static final int UP = 0x1, DOWN = 0x2, LEFT = 0x4, RIGHT = 0x8, START = 0x10, BACK = 0x20,
         LB = 0x100, RB = 0x200, A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
     static final int LT = 0x10000, RT = 0x20000; // overlay-only bits, sent as trigger values
 
-    static final int G_STICK = 0, G_FACE = 1, G_SHOULDER = 2, G_MENU = 3;
-    static final String[] GROUP_NAMES = { "STICK", "BUTTONS", "SHOULDERS", "START / BACK" };
-    private static final String[] GROUP_KEYS = { "stick", "face", "shoulder", "menu" };
+    static final int E_MOVE = 0, E_A = 1, E_B = 2, E_X = 3, E_Y = 4, E_LB = 5, E_RB = 6, E_LT = 7, E_RT = 8, E_START = 9, E_BACK = 10, COUNT = 11;
+    static final String[] NAMES = { "MOVE", "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "START", "BACK" };
+    private static final String[] KEYS = { "move", "a", "b", "x", "y", "lb", "rb", "lt", "rt", "start", "back" };
+    private static final int[] BITS = { 0, A, B, X, Y, LB, RB, LT, RT, START, BACK };
+    private static final int[] COLORS = { 0, Color.rgb(88, 200, 60), Color.rgb(230, 52, 52), Color.rgb(48, 128, 240), Color.rgb(250, 190, 40),
+        0, 0, 0, 0, 0, 0 };
 
-    private static final class Btn {
-        final int bit, group, color; final String text;
-        float cx, cy, r; boolean rect; final RectF box = new RectF();
-        float press;            // 0..1, eased toward the pressed state
-        Btn(int bit, String text, int group, int color) { this.bit = bit; this.text = text; this.group = group; this.color = color; }
-        boolean hit(float x, float y) {
-            if (rect) { RectF b = new RectF(box); b.inset(-box.height() * 0.2f, -box.height() * 0.2f); return b.contains(x, y); }
-            float dx = x - cx, dy = y - cy; return dx * dx + dy * dy <= r * r * 1.35f;
-        }
-    }
+    // Layout per control: offset (fraction of the view), scale, opacity, shown.
+    final float[] ex = new float[COUNT], ey = new float[COUNT], es = new float[COUNT], ea = new float[COUNT];
+    final boolean[] ev = new boolean[COUNT];
+    boolean dpad;                    // MOVE is a D-pad (else an analog stick)
+    boolean snap = true;             // editor: snap to the grid
+    int grid = 16;                   // editor: grid step in dp
 
-    private final Btn[] buttons = {
-        new Btn(A, "A", G_FACE, Color.rgb(88, 200, 60)), new Btn(B, "B", G_FACE, Color.rgb(230, 52, 52)),
-        new Btn(X, "X", G_FACE, Color.rgb(48, 128, 240)), new Btn(Y, "Y", G_FACE, Color.rgb(250, 190, 40)),
-        new Btn(LB, "LB", G_SHOULDER, 0), new Btn(RB, "RB", G_SHOULDER, 0), new Btn(LT, "LT", G_SHOULDER, 0), new Btn(RT, "RT", G_SHOULDER, 0),
-        new Btn(START, "START", G_MENU, 0), new Btn(BACK, "BACK", G_MENU, 0),
-    };
+    private final float[] cx = new float[COUNT], cy = new float[COUNT], rad = new float[COUNT];
+    private final RectF[] box = new RectF[COUNT];
+    private final float[] press = new float[COUNT];
+    private final float[] defX = new float[COUNT], defY = new float[COUNT];
+
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG),
-        dash = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private float stickCx, stickCy, stickR, stickPress;
-    private int stickPointer = -1;
-    private float knobX, knobY;
-    private int lastState = -1, lastLx, lastLy, pressed;
+        dash = new Paint(Paint.ANTI_ALIAS_FLAG), gridPaint = new Paint();
     private final float density;
-
-    // Per-group layout: offset (fraction of the view's size), scale, opacity.
-    final float[] gx = new float[4], gy = new float[4], gs = new float[4], ga = new float[4];
     private float globalScale = 1f;
-    private final float[] anchorX = new float[4], anchorY = new float[4];
-    private final RectF[] groupBox = { new RectF(), new RectF(), new RectF(), new RectF() };
+    private int movePointer = -1;
+    private float knobX, knobY;
+    private int lastState = -1, lastLx, lastLy, pressed, dpadDir;
 
-    // Editor mode (ControlsEditorActivity): drag a group to move it; the selected one is outlined.
+    // Editor mode (ControlsEditorActivity).
     boolean editMode;
-    int selected = G_FACE;
-    interface SelectionListener { void selected(int group); }
+    int selected = E_A;
+    interface SelectionListener { void selected(int control); }
     SelectionListener selectionListener;
-    private int dragGroup = -1;
-    private float dragX, dragY, dragGx, dragGy;
+    private int drag = -1;
+    private float dragX, dragY, dragEx, dragEy;
 
     public TouchOverlay(Context c) {
         super(c);
         density = getResources().getDisplayMetrics().density;
+        for (int i = 0; i < COUNT; i++) box[i] = new RectF();
         stroke.setStyle(Paint.Style.STROKE);
         text.setTextAlign(Paint.Align.CENTER);
         text.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         dash.setStyle(Paint.Style.STROKE);
         dash.setStrokeWidth(2 * density);
-        dash.setColor(Color.argb(220, 255, 70, 70));
         dash.setPathEffect(new DashPathEffect(new float[] { 10 * density, 6 * density }, 0));
+        gridPaint.setColor(Color.argb(28, 255, 255, 255));
+        gridPaint.setStrokeWidth(1);
         setFocusable(false);
         loadLayout();
     }
 
+    private SharedPreferences prefs() { return getContext().getSharedPreferences("ttt2", Context.MODE_PRIVATE); }
+
     void loadLayout() {
-        SharedPreferences p = getContext().getSharedPreferences("ttt2", Context.MODE_PRIVATE);
+        SharedPreferences p = prefs();
         globalScale = Math.max(0.6f, Math.min(1.5f, p.getInt("touch_size", 100) / 100f));
         float globalAlpha = Math.max(0.15f, Math.min(1f, p.getInt("touch_alpha", 100) / 100f));
         setAlpha(editMode ? 1f : globalAlpha);
-        for (int g = 0; g < 4; g++) {
-            gx[g] = p.getFloat("tc_" + GROUP_KEYS[g] + "_x", 0f);
-            gy[g] = p.getFloat("tc_" + GROUP_KEYS[g] + "_y", 0f);
-            gs[g] = p.getFloat("tc_" + GROUP_KEYS[g] + "_s", 1f);
-            ga[g] = p.getFloat("tc_" + GROUP_KEYS[g] + "_a", 1f);
+        dpad = "dpad".equals(p.getString("touch_move", "stick"));
+        snap = p.getBoolean("touch_snap", true);
+        grid = p.getInt("touch_grid", 16);
+        for (int i = 0; i < COUNT; i++) {
+            ex[i] = p.getFloat("te_" + KEYS[i] + "_x", 0f);
+            ey[i] = p.getFloat("te_" + KEYS[i] + "_y", 0f);
+            es[i] = p.getFloat("te_" + KEYS[i] + "_s", 1f);
+            ea[i] = p.getFloat("te_" + KEYS[i] + "_a", 1f);
+            ev[i] = p.getBoolean("te_" + KEYS[i] + "_v", true);
         }
-        if (getWidth() > 0) layoutButtons(getWidth(), getHeight());
-        invalidate();
+        relayout();
     }
 
     void saveLayout() {
-        SharedPreferences.Editor e = getContext().getSharedPreferences("ttt2", Context.MODE_PRIVATE).edit();
-        for (int g = 0; g < 4; g++)
-            e.putFloat("tc_" + GROUP_KEYS[g] + "_x", gx[g]).putFloat("tc_" + GROUP_KEYS[g] + "_y", gy[g])
-             .putFloat("tc_" + GROUP_KEYS[g] + "_s", gs[g]).putFloat("tc_" + GROUP_KEYS[g] + "_a", ga[g]);
+        SharedPreferences.Editor e = prefs().edit();
+        for (int i = 0; i < COUNT; i++)
+            e.putFloat("te_" + KEYS[i] + "_x", ex[i]).putFloat("te_" + KEYS[i] + "_y", ey[i])
+             .putFloat("te_" + KEYS[i] + "_s", es[i]).putFloat("te_" + KEYS[i] + "_a", ea[i]).putBoolean("te_" + KEYS[i] + "_v", ev[i]);
+        e.putString("touch_move", dpad ? "dpad" : "stick").putBoolean("touch_snap", snap).putInt("touch_grid", grid);
         e.apply();
     }
 
     void resetLayout() {
-        for (int g = 0; g < 4; g++) { gx[g] = 0; gy[g] = 0; gs[g] = 1; ga[g] = 1; }
+        for (int i = 0; i < COUNT; i++) { ex[i] = 0; ey[i] = 0; es[i] = 1; ea[i] = 1; ev[i] = true; }
         relayout();
     }
 
-    void relayout() { if (getWidth() > 0) layoutButtons(getWidth(), getHeight()); invalidate(); }
+    void relayout() { if (getWidth() > 0) layoutControls(getWidth(), getHeight()); invalidate(); }
 
     @Override
-    protected void onSizeChanged(int w, int h, int ow, int oh) { layoutButtons(w, h); }
+    protected void onSizeChanged(int w, int h, int ow, int oh) { layoutControls(w, h); }
 
-    /** Default positions (as before r23), then each group scaled about its anchor and moved by its offset. */
-    private void layoutButtons(int w, int h) {
+    /** Default places (the r23 layout), then each control moved by its offset and scaled about its own centre. */
+    private void layoutControls(int w, int h) {
         float u = Math.min(w, h) / 10f * globalScale;
-        // Anchors: the groups' centres in the default layout.
-        anchorX[G_STICK] = u * 2.4f; anchorY[G_STICK] = h - u * 2.5f;
-        anchorX[G_FACE] = w - u * 2.6f; anchorY[G_FACE] = h - u * 2.6f;
-        anchorX[G_SHOULDER] = w - u * 4.3f; anchorY[G_SHOULDER] = h - u * 6.7f;
-        anchorX[G_MENU] = w / 2f; anchorY[G_MENU] = u * 0.68f;
-        float[] ax = new float[4], ay = new float[4], s = new float[4];
-        for (int g = 0; g < 4; g++) { ax[g] = anchorX[g] + gx[g] * w; ay[g] = anchorY[g] + gy[g] * h; s[g] = u * gs[g]; }
-
-        stickR = s[G_STICK] * 1.7f;
-        stickCx = ax[G_STICK]; stickCy = ay[G_STICK];
-        if (stickPointer < 0) { knobX = stickCx; knobY = stickCy; }
-        groupBox[G_STICK].set(stickCx - stickR * 1.25f, stickCy - stickR * 1.25f, stickCx + stickR * 1.25f, stickCy + stickR * 1.25f);
-
-        float fu = s[G_FACE], d = fu * 1.25f, br = fu * 0.62f, fx = ax[G_FACE], fy = ay[G_FACE];
-        place(buttons[0], fx, fy + d, br);
-        place(buttons[1], fx + d, fy, br);
-        place(buttons[2], fx - d, fy, br);
-        place(buttons[3], fx, fy - d, br);
-        groupBox[G_FACE].set(fx - d - br * 1.3f, fy - d - br * 1.3f, fx + d + br * 1.3f, fy + d + br * 1.3f);
-
-        float su = s[G_SHOULDER], sx = ax[G_SHOULDER], sy = ay[G_SHOULDER], bw = su * 1.8f, bh = su * 0.9f, gap = su * 0.2f;
-        box(buttons[4], sx - bw - gap / 2, sy + gap / 2, bw, bh);        // LB
-        box(buttons[5], sx + gap / 2, sy + gap / 2, bw, bh);             // RB
-        box(buttons[6], sx - bw - gap / 2, sy - bh - gap / 2, bw, bh);   // LT
-        box(buttons[7], sx + gap / 2, sy - bh - gap / 2, bw, bh);        // RT
-        groupBox[G_SHOULDER].set(sx - bw - gap, sy - bh - gap, sx + bw + gap, sy + bh + gap);
-
-        float mu = s[G_MENU], mw = mu * 1.9f, mh = mu * 0.75f, mx = ax[G_MENU], my = ay[G_MENU];
-        box(buttons[9], mx - mw - mu * 0.2f, my - mh / 2, mw, mh);      // BACK
-        box(buttons[8], mx + mu * 0.2f, my - mh / 2, mw, mh);           // START
-        groupBox[G_MENU].set(mx - mw - mu * 0.4f, my - mh, mx + mw + mu * 0.4f, my + mh);
+        float d = u * 1.25f;
+        float fx = w - u * 2.6f, fy = h - u * 2.6f;
+        float sx = w - u * 4.3f, sy = h - u * 6.7f, bw = u * 1.8f, bh = u * 0.9f, gap = u * 0.2f;
+        float mw = u * 1.9f, mh = u * 0.75f;
+        defX[E_MOVE] = u * 2.4f; defY[E_MOVE] = h - u * 2.5f;
+        defX[E_A] = fx; defY[E_A] = fy + d;
+        defX[E_B] = fx + d; defY[E_B] = fy;
+        defX[E_X] = fx - d; defY[E_X] = fy;
+        defX[E_Y] = fx; defY[E_Y] = fy - d;
+        defX[E_LB] = sx - bw / 2 - gap / 2; defY[E_LB] = sy + gap / 2 + bh / 2;
+        defX[E_RB] = sx + bw / 2 + gap / 2; defY[E_RB] = sy + gap / 2 + bh / 2;
+        defX[E_LT] = sx - bw / 2 - gap / 2; defY[E_LT] = sy - gap / 2 - bh / 2;
+        defX[E_RT] = sx + bw / 2 + gap / 2; defY[E_RT] = sy - gap / 2 - bh / 2;
+        defX[E_BACK] = w / 2f - mw / 2 - u * 0.2f; defY[E_BACK] = u * 0.68f;
+        defX[E_START] = w / 2f + mw / 2 + u * 0.2f; defY[E_START] = u * 0.68f;
+        for (int i = 0; i < COUNT; i++) {
+            float s = es[i];
+            cx[i] = defX[i] + ex[i] * w;
+            cy[i] = defY[i] + ey[i] * h;
+            if (i == E_MOVE) rad[i] = u * 1.7f * s;
+            else if (i <= E_Y) rad[i] = u * 0.62f * s;
+            else {
+                float pw = (i >= E_START ? mw : bw) * s, ph = (i >= E_START ? mh : bh) * s;
+                box[i].set(cx[i] - pw / 2, cy[i] - ph / 2, cx[i] + pw / 2, cy[i] + ph / 2);
+                rad[i] = ph / 2;
+            }
+            if (i <= E_Y) box[i].set(cx[i] - rad[i], cy[i] - rad[i], cx[i] + rad[i], cy[i] + rad[i]);
+        }
+        if (movePointer < 0) { knobX = cx[E_MOVE]; knobY = cy[E_MOVE]; }
     }
 
-    private static void place(Btn b, float x, float y, float r) { b.cx = x; b.cy = y; b.r = r; b.rect = false; }
-    private static void box(Btn b, float l, float t, float w, float h) { b.rect = true; b.box.set(l, t, l + w, t + h); b.cx = l + w / 2; b.cy = t + h / 2; }
+    private static boolean isPill(int i) { return i >= E_LB; }
+
+    private boolean hit(int i, float x, float y) {
+        if (!ev[i]) return false;
+        if (isPill(i)) { RectF b = new RectF(box[i]); b.inset(-box[i].height() * 0.2f, -box[i].height() * 0.2f); return b.contains(x, y); }
+        float dx = x - cx[i], dy = y - cy[i];
+        return dx * dx + dy * dy <= rad[i] * rad[i] * 1.35f;
+    }
 
     // ---------------------------------------------------------------- input
     @Override
@@ -165,48 +170,39 @@ public class TouchOverlay extends View {
         int upIndex = (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP) ? e.getActionIndex() : -1;
         if (action == MotionEvent.ACTION_CANCEL) upIndex = -2;
         int state = 0;
-        boolean stickHeld = false;
+        boolean moveHeld = false;
         float lx = 0, ly = 0;
+        final float mcx = cx[E_MOVE], mcy = cy[E_MOVE], mr = rad[E_MOVE];
         for (int i = 0; i < e.getPointerCount(); i++) {
             if (upIndex == -2 || i == upIndex) {
-                if (e.getPointerId(i) == stickPointer) stickPointer = -1;
+                if (e.getPointerId(i) == movePointer) movePointer = -1;
                 continue;
             }
             int id = e.getPointerId(i);
             float x = e.getX(i), y = e.getY(i);
-            float dx = x - stickCx, dy = y - stickCy;
-            boolean inStickZone = dx * dx + dy * dy < stickR * stickR * 2.6f;
+            float dx = x - mcx, dy = y - mcy;
+            boolean inMoveZone = ev[E_MOVE] && dx * dx + dy * dy < mr * mr * (dpad ? 1.8f : 2.6f);
             boolean onButton = false;
-            for (Btn b : buttons) if (b.hit(x, y)) { onButton = true; break; }
-            if (id == stickPointer || (stickPointer < 0 && inStickZone && !onButton)) {
-                stickPointer = id;
-                stickHeld = true;
+            for (int b = 1; b < COUNT; b++) if (hit(b, x, y)) { onButton = true; break; }
+            if (id == movePointer || (movePointer < 0 && inMoveZone && !onButton)) {
+                movePointer = id;
+                moveHeld = true;
                 float len = (float) Math.sqrt(dx * dx + dy * dy);
-                if (len > stickR) { dx *= stickR / len; dy *= stickR / len; }
-                knobX = stickCx + dx; knobY = stickCy + dy;
-                lx = dx / stickR; ly = -dy / stickR;
+                if (dpad) {
+                    if (len > mr * 0.18f) state |= direction(dx, -dy);     // small dead zone in the middle
+                } else {
+                    if (len > mr) { dx *= mr / len; dy *= mr / len; }
+                    knobX = mcx + dx; knobY = mcy + dy;
+                    lx = dx / mr; ly = -dy / mr;
+                }
                 continue;
             }
-            for (Btn b : buttons) if (b.hit(x, y)) state |= b.bit;
+            for (int b = 1; b < COUNT; b++) if (hit(b, x, y)) state |= BITS[b];
         }
-        if (!stickHeld) { stickPointer = -1; knobX = stickCx; knobY = stickCy; }
-        // 8-way d-pad from the stick (Tekken reads the d-pad for movement).
-        float mag = (float) Math.sqrt(lx * lx + ly * ly);
-        if (mag > 0.35f) {
-            double ang = Math.toDegrees(Math.atan2(ly, lx)); // 0 = right, 90 = up
-            if (ang < 0) ang += 360;
-            int sector = (int) Math.round(ang / 45.0) % 8;
-            switch (sector) {
-                case 0: state |= RIGHT; break;
-                case 1: state |= RIGHT | UP; break;
-                case 2: state |= UP; break;
-                case 3: state |= UP | LEFT; break;
-                case 4: state |= LEFT; break;
-                case 5: state |= LEFT | DOWN; break;
-                case 6: state |= DOWN; break;
-                case 7: state |= DOWN | RIGHT; break;
-            }
-        }
+        if (!moveHeld) { movePointer = -1; knobX = mcx; knobY = mcy; }
+        // The stick also drives the d-pad bits (Tekken reads the d-pad for movement).
+        if (!dpad && (float) Math.sqrt(lx * lx + ly * ly) > 0.35f) state |= direction(lx, ly);
+        dpadDir = state & 0xF;
         int ilx = Math.round(lx * 32767), ily = Math.round(ly * 32767);
         if (state != lastState || ilx != lastLx || ily != lastLy) {
             if ((state & ~lastState) != 0 && lastState != -1) performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
@@ -220,34 +216,65 @@ public class TouchOverlay extends View {
         return true;
     }
 
+    /** 8-way direction bits for a vector (x right, y up). */
+    private static int direction(float x, float y) {
+        double ang = Math.toDegrees(Math.atan2(y, x));
+        if (ang < 0) ang += 360;
+        switch ((int) Math.round(ang / 45.0) % 8) {
+            case 0: return RIGHT;
+            case 1: return RIGHT | UP;
+            case 2: return UP;
+            case 3: return UP | LEFT;
+            case 4: return LEFT;
+            case 5: return LEFT | DOWN;
+            case 6: return DOWN;
+            default: return DOWN | RIGHT;
+        }
+    }
+
+    private RectF outline(int i) {
+        RectF b = new RectF(box[i]);
+        if (i == E_MOVE) b.set(cx[i] - rad[i], cy[i] - rad[i], cx[i] + rad[i], cy[i] + rad[i]);
+        return b;
+    }
+
     private boolean editTouch(MotionEvent e) {
         float x = e.getX(), y = e.getY();
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                dragGroup = -1;
-                for (int g = 3; g >= 0; g--) if (groupBox[g].contains(x, y)) { dragGroup = g; break; }
-                if (dragGroup >= 0) {
-                    selected = dragGroup;
+                drag = -1;
+                for (int i = COUNT - 1; i >= 0; i--) {
+                    RectF b = outline(i);
+                    b.inset(-8 * density, -8 * density);
+                    if (b.contains(x, y)) { drag = i; break; }
+                }
+                if (drag >= 0) {
+                    selected = drag;
                     if (selectionListener != null) selectionListener.selected(selected);
-                    dragX = x; dragY = y; dragGx = gx[dragGroup]; dragGy = gy[dragGroup];
+                    dragX = x; dragY = y; dragEx = ex[drag]; dragEy = ey[drag];
                 }
                 invalidate();
                 return true;
             case MotionEvent.ACTION_MOVE:
-                if (dragGroup >= 0) {
-                    gx[dragGroup] = clamp(dragGx + (x - dragX) / getWidth(), -1f, 1f);
-                    gy[dragGroup] = clamp(dragGy + (y - dragY) / getHeight(), -1f, 1f);
-                    layoutButtons(getWidth(), getHeight());
-                    // Keep the group on screen.
-                    RectF b = groupBox[dragGroup];
-                    float fixX = b.left < 0 ? -b.left : b.right > getWidth() ? getWidth() - b.right : 0;
-                    float fixY = b.top < 0 ? -b.top : b.bottom > getHeight() ? getHeight() - b.bottom : 0;
-                    if (fixX != 0 || fixY != 0) { gx[dragGroup] += fixX / getWidth(); gy[dragGroup] += fixY / getHeight(); layoutButtons(getWidth(), getHeight()); }
+                if (drag >= 0) {
+                    int w = getWidth(), h = getHeight();
+                    float nx = defX[drag] + dragEx * w + (x - dragX), ny = defY[drag] + dragEy * h + (y - dragY);
+                    if (snap && grid > 0) {
+                        float g = grid * density;
+                        nx = Math.round(nx / g) * g;
+                        ny = Math.round(ny / g) * g;
+                    }
+                    float hw = isPill(drag) ? box[drag].width() / 2 : rad[drag], hh = isPill(drag) ? box[drag].height() / 2 : rad[drag];
+                    nx = clamp(nx, hw, w - hw);
+                    ny = clamp(ny, hh, h - hh);
+                    ex[drag] = (nx - defX[drag]) / w;
+                    ey[drag] = (ny - defY[drag]) / h;
+                    layoutControls(w, h);
                     invalidate();
                 }
                 return true;
             default:
-                dragGroup = -1;
+                drag = -1;
                 return true;
         }
     }
@@ -257,24 +284,32 @@ public class TouchOverlay extends View {
     // ---------------------------------------------------------------- drawing
     @Override
     protected void onDraw(Canvas c) {
-        boolean animating = false;
-        // Ease each control toward its state (~150 ms at 60 fps).
-        for (Btn b : buttons) {
-            float target = (pressed & b.bit) != 0 ? 1f : 0f;
-            if (b.press != target) { b.press += (target - b.press) * 0.35f; if (Math.abs(target - b.press) < 0.02f) b.press = target; else animating = true; }
+        if (editMode && snap && grid > 0) {
+            float g = grid * density;
+            for (float x = 0; x < getWidth(); x += g) c.drawLine(x, 0, x, getHeight(), gridPaint);
+            for (float y = 0; y < getHeight(); y += g) c.drawLine(0, y, getWidth(), y, gridPaint);
         }
-        float st = stickPointer >= 0 ? 1f : 0f;
-        if (stickPress != st) { stickPress += (st - stickPress) * 0.3f; if (Math.abs(st - stickPress) < 0.02f) stickPress = st; else animating = true; }
+        boolean animating = false;
+        for (int i = 1; i < COUNT; i++) {
+            float target = (pressed & BITS[i]) != 0 ? 1f : 0f;
+            if (press[i] != target) { press[i] += (target - press[i]) * 0.35f; if (Math.abs(target - press[i]) < 0.02f) press[i] = target; else animating = true; }
+        }
+        float st = movePointer >= 0 ? 1f : 0f;
+        if (press[0] != st) { press[0] += (st - press[0]) * 0.3f; if (Math.abs(st - press[0]) < 0.02f) press[0] = st; else animating = true; }
 
-        drawStick(c, ga[G_STICK]);
-        for (Btn b : buttons) {
-            if (b.rect) drawPill(c, b, ga[b.group]);
-            else drawFace(c, b, ga[b.group]);
+        for (int i = 0; i < COUNT; i++) {
+            if (!ev[i] && !editMode) continue;
+            float alpha = ea[i] * (ev[i] ? 1f : 0.25f);
+            if (i == E_MOVE) { if (dpad) drawDpad(c, alpha); else drawStick(c, alpha); }
+            else if (isPill(i)) drawPill(c, i, alpha);
+            else drawFace(c, i, alpha);
         }
         if (editMode)
-            for (int g = 0; g < 4; g++) {
-                dash.setColor(g == selected ? Color.argb(240, 255, 60, 60) : Color.argb(110, 255, 255, 255));
-                c.drawRoundRect(groupBox[g], 12 * density, 12 * density, dash);
+            for (int i = 0; i < COUNT; i++) {
+                RectF b = outline(i);
+                b.inset(-6 * density, -6 * density);
+                dash.setColor(i == selected ? Color.argb(240, 255, 60, 90) : Color.argb(90, 255, 255, 255));
+                c.drawRoundRect(b, 12 * density, 12 * density, dash);
             }
         if (animating) postInvalidateOnAnimation();
     }
@@ -286,31 +321,26 @@ public class TouchOverlay extends View {
     }
 
     private void drawStick(Canvas c, float alpha) {
-        float r = stickR;
-        // Base: dark glass disc, steel rim, red inner ring that brightens while held.
-        fill.setShader(new RadialGradient(stickCx, stickCy - r * 0.3f, r * 1.2f, a(Color.argb(150, 40, 38, 52), alpha), a(Color.argb(120, 8, 8, 14), alpha), Shader.TileMode.CLAMP));
-        c.drawCircle(stickCx, stickCy, r, fill);
+        float r = rad[E_MOVE], x0 = cx[E_MOVE], y0 = cy[E_MOVE], p = press[E_MOVE];
+        fill.setShader(new RadialGradient(x0, y0 - r * 0.3f, r * 1.2f, a(Color.argb(150, 40, 38, 52), alpha), a(Color.argb(120, 8, 8, 14), alpha), Shader.TileMode.CLAMP));
+        c.drawCircle(x0, y0, r, fill);
         fill.setShader(null);
-        stroke.setShader(null);
         stroke.setStrokeWidth(2.5f * density);
         stroke.setColor(a(Color.argb(170, 200, 204, 220), alpha));
-        c.drawCircle(stickCx, stickCy, r, stroke);
+        c.drawCircle(x0, y0, r, stroke);
         stroke.setStrokeWidth(2f * density);
-        stroke.setColor(a(mix(Color.argb(90, 226, 22, 34), Color.argb(230, 255, 60, 60), stickPress), alpha));
-        c.drawCircle(stickCx, stickCy, r * 0.82f, stroke);
-        // Direction marks.
+        stroke.setColor(a(mix(Color.argb(90, 226, 22, 34), Color.argb(230, 255, 60, 60), p), alpha));
+        c.drawCircle(x0, y0, r * 0.82f, stroke);
         fill.setColor(a(Color.argb(120, 230, 230, 240), alpha));
         for (int i = 0; i < 4; i++) {
             double ang = Math.PI / 2 * i;
-            c.drawCircle(stickCx + (float) Math.cos(ang) * r * 0.66f, stickCy + (float) Math.sin(ang) * r * 0.66f, 2.2f * density, fill);
+            c.drawCircle(x0 + (float) Math.cos(ang) * r * 0.66f, y0 + (float) Math.sin(ang) * r * 0.66f, 2.2f * density, fill);
         }
-        // Glow toward the knob while held.
-        if (stickPress > 0.01f) {
-            fill.setColor(a(Color.argb(Math.round(70 * stickPress), 255, 50, 50), alpha));
+        if (p > 0.01f) {
+            fill.setColor(a(Color.argb(Math.round(70 * p), 255, 50, 50), alpha));
             c.drawCircle(knobX, knobY, r * 0.62f, fill);
         }
-        // Knob: metallic gradient with a red cap ring.
-        float kr = r * 0.44f * (1f - 0.06f * stickPress);
+        float kr = r * 0.44f * (1f - 0.06f * p);
         fill.setShader(new LinearGradient(knobX, knobY - kr, knobX, knobY + kr, a(Color.argb(235, 236, 238, 246), alpha), a(Color.argb(235, 110, 114, 132), alpha), Shader.TileMode.CLAMP));
         c.drawCircle(knobX, knobY, kr, fill);
         fill.setShader(null);
@@ -319,35 +349,68 @@ public class TouchOverlay extends View {
         c.drawCircle(knobX, knobY, kr * 0.72f, stroke);
     }
 
-    private void drawFace(Canvas c, Btn b, float alpha) {
-        float p = b.press, r = b.r * (1f - 0.08f * p);
-        int col = b.color;
-        // Glow ring opening on press.
+    /** A cross of four arms; the pressed arm(s) light up. */
+    private void drawDpad(Canvas c, float alpha) {
+        float r = rad[E_MOVE] * 0.92f, x0 = cx[E_MOVE], y0 = cy[E_MOVE], t = r * 0.36f;
+        Path cross = new Path();
+        cross.addRoundRect(new RectF(x0 - t, y0 - r, x0 + t, y0 + r), t * 0.4f, t * 0.4f, Path.Direction.CW);
+        cross.addRoundRect(new RectF(x0 - r, y0 - t, x0 + r, y0 + t), t * 0.4f, t * 0.4f, Path.Direction.CW);
+        fill.setShader(new LinearGradient(x0, y0 - r, x0, y0 + r, a(Color.argb(190, 60, 60, 76), alpha), a(Color.argb(190, 14, 14, 22), alpha), Shader.TileMode.CLAMP));
+        c.drawPath(cross, fill);
+        fill.setShader(null);
+        stroke.setStrokeWidth(2f * density);
+        stroke.setColor(a(Color.argb(170, 210, 214, 228), alpha));
+        c.drawRoundRect(new RectF(x0 - t, y0 - r, x0 + t, y0 + r), t * 0.4f, t * 0.4f, stroke);
+        c.drawRoundRect(new RectF(x0 - r, y0 - t, x0 + r, y0 + t), t * 0.4f, t * 0.4f, stroke);
+        int[] bits = { UP, DOWN, LEFT, RIGHT };
+        float[][] arm = { { 0, -1 }, { 0, 1 }, { -1, 0 }, { 1, 0 } };
+        for (int k = 0; k < 4; k++) {
+            float ax = x0 + arm[k][0] * r * 0.62f, ay = y0 + arm[k][1] * r * 0.62f;
+            boolean on = (dpadDir & bits[k]) != 0;
+            if (on) {
+                fill.setColor(a(Color.argb(150, 255, 60, 70), alpha));
+                c.drawCircle(ax, ay, t * 1.05f, fill);
+            }
+            Path tri = new Path();
+            float s = t * 0.45f, dx = arm[k][0], dy = arm[k][1];
+            tri.moveTo(ax + dx * s, ay + dy * s);
+            tri.lineTo(ax - dy * s - dx * s * 0.6f, ay + dx * s - dy * s * 0.6f);
+            tri.lineTo(ax + dy * s - dx * s * 0.6f, ay - dx * s - dy * s * 0.6f);
+            tri.close();
+            fill.setColor(a(on ? Color.WHITE : Color.argb(200, 220, 224, 236), alpha));
+            c.drawPath(tri, fill);
+        }
+        fill.setColor(a(Color.argb(160, 30, 30, 40), alpha));
+        c.drawCircle(x0, y0, t * 0.55f, fill);
+    }
+
+    private void drawFace(Canvas c, int i, float alpha) {
+        float p = press[i], r = rad[i] * (1f - 0.08f * p);
+        int col = COLORS[i];
         if (p > 0.01f) {
             fill.setColor(a(Color.argb(Math.round(90 * p), Color.red(col), Color.green(col), Color.blue(col)), alpha));
-            c.drawCircle(b.cx, b.cy, b.r * (1.15f + 0.35f * p), fill);
+            c.drawCircle(cx[i], cy[i], rad[i] * (1.15f + 0.35f * p), fill);
         }
         int top = mix(Color.argb(205, Color.red(col), Color.green(col), Color.blue(col)), Color.argb(255, 255, 255, 255), 0.25f + 0.25f * p);
         int bottom = mix(Color.argb(205, Color.red(col) / 3, Color.green(col) / 3, Color.blue(col) / 3), Color.argb(255, Color.red(col), Color.green(col), Color.blue(col)), p);
-        fill.setShader(new RadialGradient(b.cx - r * 0.3f, b.cy - r * 0.4f, r * 1.6f, a(top, alpha), a(bottom, alpha), Shader.TileMode.CLAMP));
-        c.drawCircle(b.cx, b.cy, r, fill);
+        fill.setShader(new RadialGradient(cx[i] - r * 0.3f, cy[i] - r * 0.4f, r * 1.6f, a(top, alpha), a(bottom, alpha), Shader.TileMode.CLAMP));
+        c.drawCircle(cx[i], cy[i], r, fill);
         fill.setShader(null);
-        // Gloss highlight.
         fill.setColor(a(Color.argb(Math.round(60 - 30 * p), 255, 255, 255), alpha));
-        c.drawOval(b.cx - r * 0.62f, b.cy - r * 0.86f, b.cx + r * 0.62f, b.cy - r * 0.12f, fill);
+        c.drawOval(cx[i] - r * 0.62f, cy[i] - r * 0.86f, cx[i] + r * 0.62f, cy[i] - r * 0.12f, fill);
         stroke.setStrokeWidth(2f * density);
         stroke.setColor(a(Color.argb(200, 255, 255, 255), alpha));
-        c.drawCircle(b.cx, b.cy, r, stroke);
+        c.drawCircle(cx[i], cy[i], r, stroke);
         text.setTextSize(r * 0.95f);
         text.setColor(a(Color.argb(245, 255, 255, 255), alpha));
         text.setShadowLayer(3 * density, 0, density, Color.argb(Math.round(160 * alpha), 0, 0, 0));
-        c.drawText(b.text, b.cx, b.cy - (text.descent() + text.ascent()) / 2, text);
+        c.drawText(NAMES[i], cx[i], cy[i] - (text.descent() + text.ascent()) / 2, text);
         text.clearShadowLayer();
     }
 
-    private void drawPill(Canvas c, Btn b, float alpha) {
-        float p = b.press;
-        RectF r = new RectF(b.box);
+    private void drawPill(Canvas c, int i, float alpha) {
+        float p = press[i];
+        RectF r = new RectF(box[i]);
         float shrink = r.height() * 0.05f * p;
         r.inset(shrink, shrink);
         float rr = r.height() / 2;
@@ -365,11 +428,10 @@ public class TouchOverlay extends View {
         stroke.setStrokeWidth(1.8f * density);
         stroke.setColor(a(mix(Color.argb(170, 210, 214, 228), Color.argb(255, 255, 220, 220), p), alpha));
         c.drawRoundRect(r, rr, rr, stroke);
-        // Red accent on the left edge.
         fill.setColor(a(Color.argb(220, 226, 22, 34), alpha));
         c.drawCircle(r.left + rr, r.centerY(), rr * 0.18f, fill);
         text.setTextSize(r.height() * 0.42f);
         text.setColor(a(Color.argb(240, 255, 255, 255), alpha));
-        c.drawText(b.text, r.centerX() + rr * 0.15f, r.centerY() - (text.descent() + text.ascent()) / 2, text);
+        c.drawText(NAMES[i], r.centerX() + rr * 0.15f, r.centerY() - (text.descent() + text.ascent()) / 2, text);
     }
 }
