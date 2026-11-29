@@ -1551,6 +1551,16 @@ public:
                 native = false;
             }
         }
+        // r42: small square offscreen targets (the costume bake's 512x512 masks / layers on 720 and the like) are
+        // drawn at native size too. Only the CPU-read bake (4C0) was; its inputs were made at the render scale (0.75
+        // at 540p, 0.5 at 360p) and came back into the bake wrong - the white / off-colour costumes, on phones only
+        // (a PC renders at 1.0 and up). Screen-shaped targets keep the render scale.
+        if (!native && st.writeMask)
+        {
+            const UINT ew = std::max<UINT>(needW, color.extW), eh = std::max<UINT>(needH, color.extH);
+            const UINT big = std::max(ew, eh), small = std::min(ew, eh);
+            if (big <= 1040 && small >= 128 && big - small <= 64) native = true;
+        }
         const float sc = native ? 1.0f : scale_;
         if (st.writeMask && depth) depthWithColor_[st.colorBase] = st.depthBase;
         if (st.writeMask) Grow(color, st.colorBase, needW, needH, sc);
