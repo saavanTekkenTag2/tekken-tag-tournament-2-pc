@@ -1455,14 +1455,24 @@ public:
         // constant, whether its guest bytes are there at all (non-zero bytes / sampled), the view it got - and the
         // draw's first pixel constants (the colours a bake would tint with). The first 600 such draws.
         {
+            // r41: one line set per distinct (target, pitch, textures) combination - r40's 600 lines all went to one
+            // repeated depth-of-field draw before the bakes began.
             static std::atomic<int> traced{ 0 };
-            const bool bakeLike = st.writeMask && (nativeColors_.count(st.colorBase) || st.colorBase == 0x4C0 || st.colorBase == 0x720);
-            if (bakeLike && traced.load(std::memory_order_relaxed) < 600)
+            static std::mutex traceMutex;
+            static std::set<uint64_t> traceSeen;
+            const bool bakeLike = st.writeMask && (nativeColors_.count(st.colorBase) || st.colorBase == 0x4C0 || st.colorBase == 0x720 || st.pitch == 1024 || st.pitch == 512);
+            uint64_t traceKey = (uint64_t(st.colorBase) << 40) ^ (uint64_t(st.pitch) << 28) ^ textureSlots;
+            for (uint32_t slot = 0; slot < 32; ++slot)
+                if (textureSlots & (1u << slot)) traceKey = traceKey * 1099511628211ull ^ (regs[0x4800 + slot * 6 + 1] & ~0xFFFu) ^ (uint64_t(regs[0x4800 + slot * 6 + 2]) << 32);
+            bool fresh = false;
+            if (bakeLike && traced.load(std::memory_order_relaxed) < 400) { std::lock_guard l(traceMutex); fresh = traceSeen.insert(traceKey).second; }
+            if (fresh)
             {
                 const int n = traced.fetch_add(1);
                 const float* pc = reinterpret_cast<const float*>(regs + 0x4400);
-                std::fprintf(stderr, "[bake-trace] #%d target %05X pitch %u slots %08X ps c0=(%.3f %.3f %.3f %.3f) c1=(%.3f %.3f %.3f %.3f) c2=(%.3f %.3f %.3f %.3f)\n",
-                             n, st.colorBase, st.pitch, textureSlots, pc[0], pc[1], pc[2], pc[3], pc[4], pc[5], pc[6], pc[7], pc[8], pc[9], pc[10], pc[11]);
+                std::fprintf(stderr, "[bake-trace] #%d target %05X pitch %u native %d slots %08X ps c0=(%.3f %.3f %.3f %.3f) c1=(%.3f %.3f %.3f %.3f) c2=(%.3f %.3f %.3f %.3f) c3=(%.3f %.3f %.3f %.3f)\n",
+                             n, st.colorBase, st.pitch, int(nativeColors_.count(st.colorBase)), textureSlots, pc[0], pc[1], pc[2], pc[3], pc[4], pc[5], pc[6], pc[7],
+                             pc[8], pc[9], pc[10], pc[11], pc[12], pc[13], pc[14], pc[15]);
                 for (uint32_t slot = 0; slot < 32; ++slot)
                 {
                     if (!(textureSlots & (1u << slot))) continue;

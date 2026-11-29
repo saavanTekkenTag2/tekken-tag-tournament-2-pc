@@ -366,7 +366,7 @@ final class Settings {
         }
         // r39: costume test mode (OPTIONS > TOOLS) - every cache that trusts the emulated write watch off.
         if (p.getBoolean("costume_test", false))
-            for (String kv : new String[] { "TTT2_WW_OFF=1", "TTT2_TEX_MEMO=0", "TTT2_TEX_MEMO2=0", "TTT2_INDEX_CACHE=0",
+            for (String kv : new String[] { "TTT2_TEX_MEMO=0", "TTT2_TEX_MEMO2=0", "TTT2_INDEX_CACHE=0",
                                             "TTT2_VDATA_CACHE=0", "TTT2_LAZY_READBACK=0" }) { a.add("--set"); a.add(kv); }
         if (!devUnlocked(c)) return a;      // custom variables only with the developer unlock
         for (String line : p.getString("env_custom", "").split("\n")) {
