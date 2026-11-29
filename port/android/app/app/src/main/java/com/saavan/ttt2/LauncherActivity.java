@@ -319,6 +319,12 @@ public class LauncherActivity extends Activity {
             au.start();
         }
 
+        // r35: an even dark tint over the whole art behind the glass pages (the blurred art's bright right edge showed).
+        pageTint = new View(this);
+        pageTint.setBackgroundColor(Color.argb(150, 8, 6, 16));
+        pageTint.setAlpha(0f);
+        root.addView(pageTint, flp(-1, -1, Gravity.FILL));
+
         // Light streaks sweeping across (transform + opacity only).
         int[][] streakColors = { { RED, 0 }, { SILVER, 0 }, { BLUE, 0 } };
         for (int i = 0; i < 3; i++) {
@@ -616,10 +622,16 @@ public class LauncherActivity extends Activity {
 
     /** Page change: the old page slides out to the left and fades, the new one slides in from the right. */
     // r35: the art blurs behind the glass pages (Android 12+), sharp again on the home screen.
+    private View pageTint;
+
     private void glassBackground(boolean on) {
+        if (pageTint != null) {
+            if (noAnim()) pageTint.setAlpha(on ? 1f : 0f);
+            else pageTint.animate().alpha(on ? 1f : 0f).setDuration(260).start();
+        }
         if (bg == null || android.os.Build.VERSION.SDK_INT < 31) return;
         try {
-            if (on) bg.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(dp(18), dp(18), android.graphics.Shader.TileMode.CLAMP));
+            if (on) bg.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(dp(18), dp(18), android.graphics.Shader.TileMode.MIRROR));
             else bg.setRenderEffect(null);
         } catch (Throwable ignored) {}
     }
@@ -795,6 +807,9 @@ public class LauncherActivity extends Activity {
         list.removeAllViews();
         if (optionsGroup.equals("TOOLS")) { fillTools(list); return; }
         final LinkedHashMap<String, LinkedHashMap<String, String>> ini = Settings.readIni(this);
+        if (optionsGroup.equals("ONLINE"))
+            list.addView(note("ONLINE PLAY ON ANDROID: COMING SOON. The PC version goes online through Steam, which phones do not have - "
+                + "online matches need our own online service, which is being built. Offline modes all work."), llp(-1, -2, 6));
         if (optionsGroup.equals("DISPLAY") || optionsGroup.equals("GAME") || optionsGroup.equals("ONLINE"))
             list.addView(note("These are the game's own settings (settings.ini) - the same as in the game's Options menu. They apply the next time the game starts."));
         else if (optionsGroup.equals("PERFORMANCE"))

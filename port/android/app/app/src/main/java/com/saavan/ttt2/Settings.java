@@ -362,6 +362,9 @@ final class Settings {
                                             "TTT2_NATIVE_ASYNC=0", "TTT2_TEX_MEMO2=0", "TTT2_GFX_COMPAT=1" }) {
                 a.add("--set"); a.add(kv);
             }
+            // r35: on GPUs with BC textures (Adreno and the like - not Mali) Graphics fix also switches to the D3D11
+            // (DXVK) renderer: costume bakes read back empty (navy + white blocks, Nothing A059 log) on the native one.
+            if (!GpuInfo.isMali(c)) { a.add("--set"); a.add("TTT2_RENDERER=dxvk"); }
         }
         if (!devUnlocked(c)) return a;      // custom variables only with the developer unlock
         for (String line : p.getString("env_custom", "").split("\n")) {
