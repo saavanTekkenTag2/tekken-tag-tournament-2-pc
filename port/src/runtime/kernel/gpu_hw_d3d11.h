@@ -504,7 +504,7 @@ inline uint32_t MipSampling(const Texture& t, uint32_t levels)
 // The D3D11 sampler for that state (mirror-clamp-to-halfway/border as mirror once, as Xenia).
 // userAniso: Options -> Display Settings' anisotropic filtering (0 off), for linear-minified mipped textures.
 // userTrilinear: TEXTURE FILTERING's TRILINEAR and up: mipped linear textures blend two levels (many fetch constants pick one).
-inline D3D11_SAMPLER_DESC SamplerDesc(const uint32_t info[4], uint32_t mip = 0, uint32_t userAniso = 0, bool userTrilinear = false)
+inline D3D11_SAMPLER_DESC SamplerDesc(const uint32_t info[4], uint32_t mip = 0, uint32_t userAniso = 0, bool userTrilinear = false, float extraBias = 0.0f)
 {
     auto mode = [](uint32_t m) {
         switch (m)
@@ -529,7 +529,7 @@ inline D3D11_SAMPLER_DESC SamplerDesc(const uint32_t info[4], uint32_t mip = 0, 
     if (maxAniso > 1 && maxLevel > 0 && minLinear) { s.Filter = D3D11_FILTER_ANISOTROPIC; s.MaxAnisotropy = std::min<uint32_t>(maxAniso, 16); }
     s.AddressU = mode(info[0]); s.AddressV = mode(info[1]); s.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     s.MinLOD = float(std::min(minLevel, maxLevel)); s.MaxLOD = float(maxLevel);
-    s.MipLODBias = std::clamp(float(bias) / 32.0f, -16.0f, 15.99f);
+    s.MipLODBias = std::clamp(float(bias) / 32.0f + extraBias, -16.0f, 15.99f);
     s.ComparisonFunc = D3D11_COMPARISON_NEVER;
     for (float& c : s.BorderColor) c = info[3] == 1 ? 1.0f : 0.0f;
     return s;
@@ -3861,11 +3861,20 @@ private:
         static const uint32_t anisoFor[display_settings::kMaxTextureFilter + 1] = { 0, 0, 2, 4, 8, 16 };
         const int filter = std::clamp(display_settings::GetTextureFilter(), 0, display_settings::kMaxTextureFilter);
         const uint32_t userAniso = anisoFor[filter];
-        const uint64_t key = info[0] | (info[1] << 3) | (info[2] << 6) | (info[3] << 7) | (uint64_t(mip) << 9) | (uint64_t(userAniso) << 33) | (uint64_t(filter != 0) << 38);
+        // r38: mip selection as on the console. The game is drawn at the render scale (540p = 0.75, 360p = 0.5 of the
+        // console's 720p), so the GPU's level of detail came out log2(1 / scale) coarser than on the console: phones
+        // sampled smaller mip levels than the Xbox (or a PC at 720p and up) ever does - and the customised costumes'
+        // small levels are white / off-colour (white clothes on phones only, sharper again with anisotropic filtering
+        // or a higher resolution: players' reports 2026-11-29). The bias takes that back; TTT2_MIP_BIAS adds to it.
+        static const float userBias = [] { const char* e = std::getenv("TTT2_MIP_BIAS"); return e ? float(std::atof(e)) : 0.0f; }();
+        const float scaleBias = scale_ > 0.0f && scale_ < 1.0f ? std::log2(scale_) : 0.0f;
+        const float extraBias = std::clamp(scaleBias + userBias, -4.0f, 0.0f);
+        const uint64_t biasKey = uint64_t(int(-extraBias * 8.0f + 0.5f)) & 0x3F;
+        const uint64_t key = info[0] | (info[1] << 3) | (info[2] << 6) | (info[3] << 7) | (uint64_t(mip) << 9) | (uint64_t(userAniso) << 33) | (uint64_t(filter != 0) << 38) | (biasKey << 40);
         ComPtr<ID3D11SamplerState>& s = samplers_[key];
         if (!s)
         {
-            const D3D11_SAMPLER_DESC d = SamplerDesc(info, mip, userAniso, filter != 0);
+            const D3D11_SAMPLER_DESC d = SamplerDesc(info, mip, userAniso, filter != 0, extraBias);
             Check(device_->CreateSamplerState(&d, &s), "CreateSamplerState");
             g_diagStateCreates.fetch_add(1, std::memory_order_relaxed);
         }
