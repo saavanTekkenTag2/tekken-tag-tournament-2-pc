@@ -318,7 +318,10 @@ public:
         if (addresses_.size() < pages) addresses_.resize(pages);
         ULONG_PTR count = pages;
         DWORD granularity = 0;
-        if (!usable_ || DirtyMeasureOn()) { MarkAll(first, last); return seq_; }
+        // r39: TTT2_WW_OFF=1 (costume test mode) - every range counts as written: nothing cached on the strength of
+        // the write watch (Android's watch is emulated with page protection; this rules a missed write in or out).
+        static const bool wwOff = [] { const char* e = std::getenv("TTT2_WW_OFF"); return e && *e == '1'; }();
+        if (!usable_ || wwOff || DirtyMeasureOn()) { MarkAll(first, last); return seq_; }
         UINT r = GetWriteWatch(WRITE_WATCH_FLAG_RESET, g_base + (first << 12), pages << 12,
                                addresses_.data(), &count, &granularity);
         if (r != 0)
@@ -1447,6 +1450,38 @@ public:
             }
         }
         dTx.Stop();
+#ifdef __ANDROID__
+        // r39 diagnostic (white costumes): every texture a draw into a bake-sized square target reads - its fetch
+        // constant, whether its guest bytes are there at all (non-zero bytes / sampled), the view it got - and the
+        // draw's first pixel constants (the colours a bake would tint with). The first 600 such draws.
+        {
+            static std::atomic<int> traced{ 0 };
+            const bool bakeLike = st.writeMask && (nativeColors_.count(st.colorBase) || st.colorBase == 0x4C0 || st.colorBase == 0x720);
+            if (bakeLike && traced.load(std::memory_order_relaxed) < 600)
+            {
+                const int n = traced.fetch_add(1);
+                const float* pc = reinterpret_cast<const float*>(regs + 0x4400);
+                std::fprintf(stderr, "[bake-trace] #%d target %05X pitch %u slots %08X ps c0=(%.3f %.3f %.3f %.3f) c1=(%.3f %.3f %.3f %.3f) c2=(%.3f %.3f %.3f %.3f)\n",
+                             n, st.colorBase, st.pitch, textureSlots, pc[0], pc[1], pc[2], pc[3], pc[4], pc[5], pc[6], pc[7], pc[8], pc[9], pc[10], pc[11]);
+                for (uint32_t slot = 0; slot < 32; ++slot)
+                {
+                    if (!(textureSlots & (1u << slot))) continue;
+                    const Texture t = DecodeTexture(regs, slot);
+                    uint32_t nonzero = 0, sampled = 0, ff = 0;
+                    if (t.valid && t.base)
+                    {
+                        const uint8_t* g = g_base + t.base;
+                        const uint32_t bytes = std::min<uint32_t>(t.pitch ? t.pitch * t.height * 4 : 4096, 1u << 20);
+                        for (uint32_t i = 0; i < bytes; i += 61) { ++sampled; if (g[i]) ++nonzero; if (g[i] == 0xFF) ++ff; }
+                    }
+                    std::fprintf(stderr, "[bake-trace]    slot %u: valid %d base %08X fmt %u %ux%u pitch %u %s endian %u swz %03X mips %u..%u packed %d mipBase %08X | bytes nonzero %u/%u (FF %u) | srv %p resolved %d\n",
+                                 slot, int(t.valid), t.base, t.format, t.width, t.height, t.pitch, t.tiled ? "tiled" : "linear", t.endian, t.swizzle,
+                                 t.mipMin, t.mipMax, int(t.packedMips), t.mipBase, nonzero, sampled, ff, static_cast<void*>(srvs[slot]),
+                                 int(resolved_.count(t.base) != 0));
+                }
+            }
+        }
+#endif
         DiagScope dPs(diagTicks_[DpConstants]);
         if (std::memcmp(&cb, &lastState_, sizeof(cb)) != 0 || !stateValid_)
         {

@@ -920,6 +920,11 @@ public class LauncherActivity extends Activity {
         list.addView(actionRow("ADD DLC", "Your own DLC packages (Bonus Tracks, Bonus Movies...). Installed now: " + dlcCount() + ".", this::chooseDlc), llp(-1, -2, 6));
         if (dlcCount() > 0) list.addView(actionRow("REMOVE DLC", "Takes the added DLC out of the game.", this::removeDlc), llp(-1, -2, 6));
         list.addView(actionRow("EDIT TOUCH CONTROLS", "Move, resize and fade each on-screen button.", () -> startActivity(new Intent(this, ControlsEditorActivity.class))), llp(-1, -2, 6));
+        // r39: costume test mode - every graphics cache off (slow), to find the white clothes.
+        final boolean ct = prefs.getBoolean("costume_test", false);
+        list.addView(actionRow("COSTUME TEST MODE: " + (ct ? "ON" : "OFF"),
+            "For the white clothes: turns every graphics shortcut off (the game runs slower). Play one ghost battle, then SAVE LOGS.",
+            () -> { prefs.edit().putBoolean("costume_test", !ct).apply(); fillOptions(list); }), llp(-1, -2, 6));
         list.addView(actionRow("SAVE LOGS", "Saves the logs as a zip in Download/TTT2 Logs on your phone, to send with a problem report.", this::exportDebug), llp(-1, -2, 6));
         list.addView(actionRow("CHECK FOR UPDATES", "Asks volvisionmods.com for a newer version.",
             () -> VolvisionUpdateChannel.checkNow(this, VolvisionUpdateChannel.versionName(this))), llp(-1, -2, 6));
