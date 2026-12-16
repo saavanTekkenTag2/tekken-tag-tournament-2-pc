@@ -32,6 +32,7 @@ import (
 	"ttt2-server/internal/gin"
 	"ttt2-server/internal/hub"
 	"ttt2-server/internal/panel"
+	"ttt2-server/internal/relay"
 	"ttt2-server/internal/steamauth"
 	"ttt2-server/internal/store"
 	"ttt2-server/internal/tlsid"
@@ -163,6 +164,25 @@ func main() {
 			reload(h, db, pnl, *configPath, logger.Printf)
 		}
 	}()
+	if cfg.RelayPort != 0 {
+		relayAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(cfg.BindAddress, fmt.Sprint(cfg.RelayPort)))
+		if err != nil {
+			logger.Fatalf("bind_address %q: %v", cfg.BindAddress, err)
+		}
+		rc, err := net.ListenUDP("udp", relayAddr)
+		if err != nil {
+			logger.Fatalf("relay_port %d: %v", cfg.RelayPort, err)
+		}
+		rc.SetReadBuffer(8 << 20)
+		rc.SetWriteBuffer(8 << 20)
+		r := relay.New(rc, logger.Printf)
+		h.SetRelay(r)
+		go func() { logger.Fatalf("match relay: %v", r.Serve()) }()
+		logger.Printf("match relay on UDP port %d (open it in the firewall)", cfg.RelayPort)
+	}
+	if cfg.AllowDeviceLogins {
+		logger.Printf("phones log in with device keys (allow_device_logins = true)")
+	}
 	go console(cmds, stopServer)
 	logger.Fatal(h.Serve(tcp, udp))
 }
@@ -207,8 +227,8 @@ func reload(h *hub.Hub, db *store.Store, pnl *panel.Panel, configPath string, no
 		return
 	}
 	old := h.Config()
-	if cfg.Port != old.Port || cfg.SteamWebAPIKey != old.SteamWebAPIKey || cfg.TrustUnverified != old.TrustUnverified {
-		note("port and Steam settings change only with a restart")
+	if cfg.Port != old.Port || cfg.SteamWebAPIKey != old.SteamWebAPIKey || cfg.TrustUnverified != old.TrustUnverified || cfg.RelayPort != old.RelayPort {
+		note("port, relay and Steam settings change only with a restart")
 	}
 	if cfg.Ranks != old.Ranks {
 		note("ranks: %s from now on (players online now keep the old setting until they connect again)", ranksText(cfg.Ranks))

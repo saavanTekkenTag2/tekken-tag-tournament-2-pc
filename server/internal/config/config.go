@@ -37,7 +37,11 @@ type Config struct {
 	SteamAppID        int
 	// Trust the Steam IDs games claim when there is no Web API key (LAN / friends only); must be set explicitly.
 	TrustUnverified bool
-	MaxConnsPerIP   int
+	// Phones (the Android port, no Steam) log in with a device key (internal/devauth): ids nobody else can claim.
+	AllowDeviceLogins bool
+	// The match relay's UDP port (internal/relay); 0 = off.
+	RelayPort     int
+	MaxConnsPerIP int
 	// The most the server keeps of what games upload (match reports, records, ghosts, replays), in MB.
 	MaxUploadStorageMB int
 	// How long a kicked player is kept out (minutes; 0 = they can come back at once).
@@ -113,6 +117,13 @@ steam_app_id = 480
 # game claims (anyone could pretend to be someone else). Only for a LAN or a group of friends; the game's
 # server list marks such a server as unverified.
 trust_unverified_steam_ids = false
+# Phones (the Android port) have no Steam. With this on they log in with a key their install makes once: a player id
+# of their own that nobody else can claim, no Steam account needed. Steam players (PC) still log in as above. A
+# server with only this on (no key, no trust) takes phones only.
+allow_device_logins = false
+# The match relay (UDP): passes matches between players who cannot reach each other over Steam P2P - phones, and PCs
+# playing them (both need a game that knows the relay). 0 = off. Open this UDP port in the firewall too.
+relay_port = 0
 
 # Connections from one IP address (players behind one router share an address).
 max_connections_per_ip = 8
@@ -218,6 +229,10 @@ func Parse(s *bufio.Scanner, name string) (Config, error) {
 			c.SteamAppID, err = parseInt(value)
 		case "trust_unverified_steam_ids":
 			c.TrustUnverified, err = parseBool(value)
+		case "allow_device_logins":
+			c.AllowDeviceLogins, err = parseBool(value)
+		case "relay_port":
+			c.RelayPort, err = parseInt(value)
 		case "max_connections_per_ip":
 			c.MaxConnsPerIP, err = parseInt(value)
 		case "max_upload_storage_mb":
@@ -276,6 +291,10 @@ func (c Config) Check() error {
 		return fmt.Errorf("max_players %d: 2..10000", c.MaxPlayers)
 	case c.Port < 1 || c.Port > 65535:
 		return fmt.Errorf("port %d", c.Port)
+	case c.RelayPort < 0 || c.RelayPort > 65535:
+		return fmt.Errorf("relay_port %d: 0 (off) or 1..65535", c.RelayPort)
+	case c.RelayPort == c.Port:
+		return fmt.Errorf("relay_port %d is the game's port (its UDP answers the server list): pick another", c.RelayPort)
 	case c.MaxConnsPerIP < 1 || c.MaxConnsPerIP > 1000:
 		return fmt.Errorf("max_connections_per_ip %d: 1..1000", c.MaxConnsPerIP)
 	case c.MaxUploadStorageMB < 0 || c.MaxUploadStorageMB > 1<<20:
@@ -394,9 +413,9 @@ func parseBool(v string) (bool, error) {
 
 // CheckIdentity is the start-up rule for Steam IDs: a Web API key, or an explicit choice to trust them.
 func (c Config) CheckIdentity() error {
-	if c.SteamWebAPIKey == "" && !c.TrustUnverified {
+	if c.SteamWebAPIKey == "" && !c.TrustUnverified && !c.AllowDeviceLogins {
 		return fmt.Errorf("set steam_web_api_key (https://steamcommunity.com/dev/apikey) to check players' Steam IDs, " +
-			"or set trust_unverified_steam_ids = true for a LAN / friends server")
+			"or set trust_unverified_steam_ids = true for a LAN / friends server, or allow_device_logins = true for phones")
 	}
 	return nil
 }

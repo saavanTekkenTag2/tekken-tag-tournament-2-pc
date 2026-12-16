@@ -19,8 +19,10 @@ import (
 	"time"
 
 	"ttt2-server/internal/config"
+	"ttt2-server/internal/devauth"
 	"ttt2-server/internal/gin"
 	"ttt2-server/internal/record"
+	"ttt2-server/internal/relay"
 	"ttt2-server/internal/tlsid"
 	"ttt2-server/internal/wire"
 )
@@ -68,7 +70,9 @@ type Player struct {
 	Name     string
 	Proto    string
 	Verified bool
-	prefix   string // address (IPv6: /64) for the per-prefix limits
+	Device   bool     // logged in with a device key (a phone), not Steam
+	relayTok [16]byte // its match relay token (when the relay is on)
+	prefix   string   // address (IPv6: /64) for the per-prefix limits
 	ip       string
 	conn     *tls.Conn
 	raw      net.Conn
@@ -157,7 +161,13 @@ type Hub struct {
 
 	udp  *net.UDPConn
 	info infoState
+
+	devices *devauth.Verifier // device logins (phones)
+	relay   *relay.Relay      // nil: matches are not relayed
 }
+
+// SetRelay turns the match relay on (its UDP port is told to every player in RELAY_INFO).
+func (h *Hub) SetRelay(r *relay.Relay) { h.relay = r }
 
 // listCache: each game version's sessions, newest first, at most a quarter second old. Thousands of players list
 // sessions; sorting every session for each request would not scale.
@@ -182,6 +192,7 @@ func New(cfg config.Config, id tlsid.Identity, verifier Verifier, bans *Bans, lo
 		pendPrefix: map[string]int{},
 		fails:      map[string]*failState{},
 		inviteRate: map[uint64]*bucket{},
+		devices:    devauth.New(),
 	}
 	if h.bans == nil {
 		h.bans = NewBans("")
@@ -501,8 +512,23 @@ func (h *Hub) login(c *tls.Conn, raw net.Conn, ip, prefix string) (*Player, erro
 	if cfg.Password != "" && !constantTimeEqual(password, cfg.Password) {
 		return nil, refuse(c, wire.ErrPassword, "Wrong server password.", nil, true)
 	}
-	verified := false
-	if h.verifier != nil {
+	verified, device := false, false
+	if devauth.IsDeviceTicket(ticket) {
+		// a phone (no Steam): its device key proves the id (PROTOCOL.md "Device logins")
+		if !cfg.AllowDeviceLogins {
+			return nil, refuse(c, wire.ErrAuth, "This server does not take phone logins.", nil, false)
+		}
+		if err := h.devices.Verify(ticket, peer, h.id.SteamIdentity()); err != nil {
+			return nil, refuse(c, wire.ErrAuth, "The server could not confirm your device. Check that the phone's date and time are set automatically.",
+				fmt.Errorf("device login for %016x: %v", peer, err), true)
+		}
+		verified, device = true, true
+	} else if devauth.IsDeviceID(peer) {
+		return nil, refuse(c, wire.ErrAuth, "Malformed login.", fmt.Errorf("device id %016x without a device login", peer), true)
+	} else if h.verifier == nil && !cfg.TrustUnverified && cfg.AllowDeviceLogins {
+		// no Steam key and no trust: config.CheckIdentity let it start for phones only
+		return nil, refuse(c, wire.ErrAuth, "This server takes phone logins only.", nil, false)
+	} else if h.verifier != nil {
 		if len(ticket) == 0 {
 			return nil, refuse(c, wire.ErrAuth, "This server checks Steam accounts: start Steam and try again.", nil, false)
 		}
@@ -534,7 +560,7 @@ func (h *Hub) login(c *tls.Conn, raw net.Conn, ip, prefix string) (*Player, erro
 		return nil, refuseWith(c, bannedPayload(refusalText(e, now), e.Until, now), why, true)
 	}
 	p := &Player{
-		Peer: peer, Name: CleanName(name), Proto: proto, Verified: verified, ip: ip, prefix: prefix, conn: c, raw: raw,
+		Peer: peer, Name: CleanName(name), Proto: proto, Verified: verified, Device: device, ip: ip, prefix: prefix, conn: c, raw: raw,
 		out: make(chan []byte, sendQueue), closed: make(chan struct{}), since: time.Now(),
 		serverRanks: h.keepsFiles() && cfg.Ranks == config.RanksServer,
 	}
@@ -581,11 +607,21 @@ func (h *Hub) login(c *tls.Conn, raw net.Conn, ip, prefix string) (*Player, erro
 	if p.serverRanks {
 		flags |= 32 // the ranks are this server's own: OWN_RANKS, FILE_DEL ("Ranks")
 	}
+	if h.relay != nil {
+		flags |= 64 // matches go through the relay: RELAY_INFO follows
+	}
 	w.U8(flags)
 	w.Str(cfg.Name)
 	w.Str(cfg.Region)
 	w.Str(cfg.MOTD)
 	p.send(wire.Welcome, w.B)
+	if h.relay != nil {
+		p.relayTok = h.relay.Add(peer, proto)
+		var ri wire.Writer
+		ri.U16(uint16(h.relay.Port()))
+		ri.B = append(ri.B, p.relayTok[:]...)
+		p.send(wire.RelayInfo, ri.B)
+	}
 	return p, nil
 }
 
@@ -1001,6 +1037,9 @@ func (h *Hub) leave(p *Player) {
 
 // removeLocked drops a player and their sessions (h.mu held; no network I/O here).
 func (h *Hub) removeLocked(p *Player) {
+	if h.relay != nil {
+		h.relay.Remove(p.Peer, p.relayTok)
+	}
 	delete(h.players, p.Peer)
 	for id, s := range h.sessions {
 		if s.host == p {

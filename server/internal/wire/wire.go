@@ -42,6 +42,7 @@ const (
 	PeerResult   = 112
 	NamesResult  = 113
 	FileResult   = 114
+	RelayInfo    = 115 // the match relay: u16 UDP port, token[16] (internal/relay)
 	MaxFrameSize = 1 << 20
 )
 

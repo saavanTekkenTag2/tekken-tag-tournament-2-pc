@@ -48,7 +48,7 @@ connections that send nothing for 30 s (the client pings every 5 s) and handshak
 | 18 | FILE_GET | C->S | u32 request id, u64 owner XUID, str item: another player's file, by the online XUID their game uses (0: the asker's own, on a server whose WELCOME has flag bit 5, after OWN_RANKS - "Ranks"); only to a server whose WELCOME has flag bit 4 |
 | 19 | OWN_RANKS | C->S | (empty): the game takes its ranks from this server ("Ranks"); sent right after WELCOME; only to a server whose WELCOME has flag bit 5 |
 | 20 | FILE_DEL | C->S | u64 own XUID, str item (`licence.dat`, `penalty.dat`): delete this player's own copy ("Ranks"); after OWN_RANKS only; counted with FILE_PUT |
-| 101 | WELCOME | S->C | u64 peer id (= Steam ID), u8 flags (bit 0: the Steam ID was checked with Steam; bit 1: GIN_REQUEST is answered; bit 2: statistics are kept - frames 10..13; bit 3: matches are recorded - frame 16; bit 4: player files are kept - frames 17, 18; bit 5: the ranks are this server's own - frames 19, 20, needs bit 4), str server name, str region, str message of the day |
+| 101 | WELCOME | S->C | u64 peer id (= Steam ID), u8 flags (bit 0: the Steam ID was checked with Steam; bit 1: GIN_REQUEST is answered; bit 2: statistics are kept - frames 10..13; bit 3: matches are recorded - frame 16; bit 4: player files are kept - frames 17, 18; bit 5: the ranks are this server's own - frames 19, 20, needs bit 4; bit 6: matches go through the match relay - RELAY_INFO follows), str server name, str region, str message of the day |
 | 102 | ERROR | S->C | u32 code, str text for the player; the server closes the connection after it |
 | 103 | PONG | S->C | u64 nonce |
 | 104 | SESSION_LIST_RESULT | S->C | u32 request id, u32 count, count x blob record |
@@ -60,6 +60,7 @@ connections that send nothing for 30 s (the client pings every 5 s) and handshak
 | 112 | PEER_RESULT | S->C | u32 request id, u8 answer: 1 the peer is a player of this server (same game version, not the asker), 0 not, 2 ask again later |
 | 113 | XUID_NAMES_RESULT | S->C | u32 request id, u8 count + (u64 XUID, str name: printable ASCII, at most 15 characters) for the players the server has seen with those XUIDs (none on a server that keeps no statistics) |
 | 114 | FILE_RESULT | S->C | u32 request id, u8 found (1 yes, 0 no such player or file, 2 ask again later), blob the file (empty unless found) |
+| 115 | RELAY_INFO | S->C | u16 UDP port, token[16]: right after WELCOME, only from a server whose WELCOME has flag bit 6 ("Match relay", below) |
 
 A game on a server plays only that server's players: its match transport holds every packet from a peer until
 PEER_CHECK says yes (then delivers them in order), drops them on a no (and asks again after 10 s), so neither a
@@ -93,6 +94,43 @@ it replaces the old one (a reconnect).
 
 INVITE is not acted on by the game until the game asks the player (its own Accept / Decline window): on a server
 of strangers an invite must never pull a player into a match by itself.
+
+## Device logins (phones)
+
+Games without Steam (the Android port) log in with a device key instead of a Steam ticket, on a server with
+`allow_device_logins = true`. Each install makes an ECDSA P-256 key pair once. Its id - sent where a Steam game sends
+its Steam ID - is `0x0C70 << 48 | the first 6 bytes of SHA-256(public key)` (a Steam ID's top byte is 0x01: the two
+never meet). The AUTH ticket blob is the text
+
+    dev1:<public key>:<unix seconds>:<nonce>:<signature>
+
+base64url without padding: the 65-byte uncompressed public key, 16 random bytes, and r || s (32 bytes each) of an
+ECDSA-SHA256 signature over
+
+    "ttt2-dev1\n" + identity + "\n" + id as 16 lowercase hex digits + "\n" + unix seconds + "\n" + nonce (as sent)
+
+The server refuses a key that does not give the claimed id, a time more than 5 minutes from its own, a nonce it
+accepted before, and a login made for another server's identity. A device id without a device login is refused
+everywhere; WELCOME flag bit 0 is set for a checked device login. Code: `internal/devauth`.
+
+## Match relay
+
+With `relay_port` set, the server passes match traffic between its players over UDP: phones cannot use Steam P2P, and
+a PC playing a phone has to meet it somewhere. WELCOME flag bit 6 says so and RELAY_INFO (u16 port, token[16])
+follows it; the token works until that connection ends. The game binds a UDP socket to the relay port with the token
+and sends its match packets there by player id (little-endian):
+
+| Kind | Direction | Payload |
+|---|---|---|
+| 1 BIND | C->S | token[16]: (again every few seconds - it keeps the phone's NAT mapping open) |
+| 2 SEND | C->S | the token's first 8 bytes, u64 to, payload (at most 1200 bytes) |
+| 0x81 BOUND | S->C | u64 own id |
+| 0x82 DATA | S->C | u64 from, payload |
+| 0x83 UNREACHABLE | S->C | u64 to: not a bound player of this game version (at most once a second per target) |
+
+The relay takes SEND only from the address the token was last bound from, delivers only to bound players of the
+same game version, and limits each player to 600 packets / 256 KiB a second (bursts of twice that). Reliability and
+order (the game's reliable channel) are the game's own, inside the payload. Code: `internal/relay`.
 
 ## GIN
 
