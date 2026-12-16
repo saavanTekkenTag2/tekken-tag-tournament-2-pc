@@ -1879,7 +1879,7 @@ public:
     {
         static std::atomic<int> n{0};
         const int k = n.fetch_add(1);
-        if (k >= 12) return;
+        if (k >= 64) return;   // r43: every bake of a few matches (12 caught the first characters only)
         const char* root = std::getenv("LOCALAPPDATA");
         if (!root) return;
         const std::string dir = std::string(root) + "/TTT2Recomp/bakes";
@@ -3412,16 +3412,25 @@ private:
     }
     // A caster: a depth-only draw that writes depth with a real compare into a shadow map's surface (its surface
     // pitch is the map's size or a little more), seen resolved in the last 10 s.
+    // r43: the shadow skip took the costume bake's square depth surfaces (720 512x512, 4C0 1024x1024) for shadow
+    // maps: their mask draws were skipped and resolved to 0 - empty bakes, the white clothes (MEASURED 2026-12-16,
+    // Nothing A059: Shadows ON gave the bakes their fabric back). Off unless TTT2_SHADOW_SKIP=1.
+    static bool ShadowSkipOn()
+    {
+        static const bool on = [] { const char* e = std::getenv("TTT2_SHADOW_SKIP"); return e && *e == '1'; }();
+        return on;
+    }
     bool ShadowMapOff(uint32_t depthBase, uint32_t pitch, uint32_t height) const
     {
-        if (display_settings::GetShadows() || pitch != height) return false;
+        if (!ShadowSkipOn() || display_settings::GetShadows() || pitch != height) return false;
         for (const ShadowSurface& e : shadowSurfaces_)
             if (e.size == pitch && e.base == depthBase) return true;
         return false;
     }
     bool ShadowCaster(const DrawState& st) const
     {
-        if (st.writeMask || !st.zEnable || !st.zWrite || st.zFunc == 7 || display_settings::GetShadows()) return false;
+        if (!ShadowSkipOn() || st.writeMask || !st.zEnable || !st.zWrite || st.zFunc == 7 || display_settings::GetShadows())
+            return false;
         for (const ShadowSurface& e : shadowSurfaces_)
             if (e.size && e.base == st.depthBase && st.pitch >= e.size && st.pitch <= e.size + 64 && stats_.presents < e.seen + 600)
                 return true;

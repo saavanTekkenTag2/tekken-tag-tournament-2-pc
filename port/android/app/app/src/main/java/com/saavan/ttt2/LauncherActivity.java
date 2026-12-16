@@ -1277,6 +1277,14 @@ public class LauncherActivity extends Activity {
         }
     }
 
+    // r43: Android's raw errors in plain words
+    private static String installHint(String err) {
+        if (err != null && err.contains("Permission Denial"))
+            return "the app can no longer read a file you picked (after a reinstall Android forgets it). Pick your game and "
+                + "Title Update again, from the Download folder.";
+        return err;
+    }
+
     private void startInstall() {
         if (installing) return;
         final String folder = prefs.getString("folder", null);
@@ -1313,7 +1321,7 @@ public class LauncherActivity extends Activity {
                 installing = false;
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 showInstallPanel(false);
-                status.setText(err == null ? "Installed. Press PLAY." : "Install failed: " + err);
+                status.setText(err == null ? "Installed. Press PLAY." : "Install failed: " + installHint(err));
                 refresh();
                 if (err == null) startShaderBuild();
             });
@@ -1363,7 +1371,7 @@ public class LauncherActivity extends Activity {
             installing = false;
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             showInstallPanel(false);
-            status.setText(err == null ? "Installed. Press PLAY." : "Install failed: " + err);
+            status.setText(err == null ? "Installed. Press PLAY." : "Install failed: " + installHint(err));
             refresh();
             if (err == null) startShaderBuild();
         });
@@ -1548,8 +1556,10 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (!installed()) {
-            if (prefs.getString("iso", null) != null && prefs.getString("tu", null) != null) startInstall();
-            else toastStatus("Select your ISO and Title Update first.");
+            // r43: a game folder counts too (it was ISO + Title Update only: "select your ISO" with a folder picked)
+            if (prefs.getString("folder", null) != null || (prefs.getString("iso", null) != null && prefs.getString("tu", null) != null))
+                startInstall();
+            else toastStatus("Select your game (ISO or folder) and Title Update first.");
             return;
         }
         if (noAnim()) { startActivity(new Intent(this, GameActivity.class)); return; }
