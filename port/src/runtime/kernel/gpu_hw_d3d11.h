@@ -1865,7 +1865,7 @@ public:
                              rs, r.pitch, r.height, int(r.swapRB), int(r.rg16f), int(r.depth));
             }
 #ifdef __ANDROID__
-            if (r.pitch == 1024 && r.height == 1024 && px.size() >= size_t(1024) * 1024) DumpBake(px);
+            if (r.pitch == 1024 && r.height == 1024 && px.size() >= size_t(1024) * 1024) { DumpBake(px); NoteBake(rs, r.swapRB); }
 #endif
             Scatter(rs, r, px, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         }
@@ -1902,6 +1902,185 @@ public:
             std::fwrite(row.data(), 4, W, f);
         }
         std::fclose(f);
+    }
+
+    // r44 DIAGNOSTIC (TTT2_COSTUME_DUMP=1, Options > Debug > Costume pictures): where a costume goes wrong after
+    // the GPU bake. The bakes (bake_NN.bmp) are clean in the v1.0.6 logs, yet the fighters show swapped colours
+    // (red -> green, purple -> teal) and block speckle. Saved to TTT2Recomp/bakes, in TRUE colours:
+    //  guest_NN.bmp - the bake as the game reads it from its memory (after Scatter), at its first texture use
+    //  tex_KK_*.bmp - every texture uploaded within 4 s of a bake that is DXT1/3/5 >= 256x256 or lies in the bake's
+    //                 memory (the game's recompressed costume), as the GPU gets it; *_a.bmp its alpha when not solid
+    // plus a [costume-dump] log line per texture (format, byte order, channel swizzle, signs, mips).
+    static bool CostumeDumpOn() { static const bool on = [] { const char* e = std::getenv("TTT2_COSTUME_DUMP"); return e && *e == '1'; }(); return on; }
+    std::atomic<uint32_t> diagBakeDest_{0}, diagBakeCount_{0};
+    std::atomic<bool> diagBakeSwap_{false}, diagGuestPending_{false};
+    std::atomic<int64_t> diagBakeAtMs_{0};
+    static int64_t DiagNowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+    void NoteBake(uint32_t dest, bool swapRB)
+    {
+        if (!CostumeDumpOn()) return;
+        diagBakeDest_ = dest; diagBakeSwap_ = swapRB; diagBakeAtMs_ = DiagNowMs();
+        diagBakeCount_.fetch_add(1); diagGuestPending_ = true;
+    }
+    static std::string DiagDir()
+    {
+        const char* root = std::getenv("LOCALAPPDATA");
+        if (!root) return {};
+        const std::string dir = std::string(root) + "/TTT2Recomp/bakes";
+        std::error_code ec; std::filesystem::create_directories(dir, ec);
+        return dir;
+    }
+    // rgba: W*H pixels, bytes R,G,B,A. Written with alpha forced opaque (alphaOnly: the alpha as grey).
+    static void DiagBmp(const std::string& path, const uint8_t* rgba, int W, int H, bool alphaOnly)
+    {
+        FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) return;
+        const uint32_t imageBytes = uint32_t(W) * H * 4;
+        uint8_t hdr[54] = { 'B', 'M' };
+        auto put32 = [&](int at, uint32_t v) { for (int i = 0; i < 4; ++i) hdr[at + i] = uint8_t(v >> (8 * i)); };
+        put32(2, 54 + imageBytes); put32(10, 54); put32(14, 40); put32(18, uint32_t(W)); put32(22, uint32_t(-H));
+        hdr[26] = 1; hdr[28] = 32; put32(34, imageBytes);
+        std::fwrite(hdr, 1, sizeof(hdr), f);
+        std::vector<uint8_t> row(size_t(W) * 4);
+        for (int y = 0; y < H; ++y)
+        {
+            for (int x = 0; x < W; ++x)
+            {
+                const uint8_t* p = rgba + (size_t(y) * W + x) * 4;
+                uint8_t* o = &row[size_t(x) * 4];
+                if (alphaOnly) { o[0] = o[1] = o[2] = p[3]; }
+                else { o[0] = p[2]; o[1] = p[1]; o[2] = p[0]; }
+                o[3] = 255;
+            }
+            std::fwrite(row.data(), 1, row.size(), f);
+        }
+        std::fclose(f);
+    }
+    // A BC1/BC2/BC3 block (D3D layout, as DecodeForUpload hands it to the GPU) to 16 RGBA texels.
+    static void DiagBcBlock(const uint8_t* b, int kind, uint8_t out[16][4])
+    {
+        const uint8_t* cb = kind == 1 ? b : b + 8;
+        const uint16_t c0 = uint16_t(cb[0] | cb[1] << 8), c1 = uint16_t(cb[2] | cb[3] << 8);
+        uint8_t p[4][4];
+        auto unpack = [](uint16_t c, uint8_t* o) {
+            const uint32_t r = (c >> 11) & 31, g = (c >> 5) & 63, bl = c & 31;
+            o[0] = uint8_t(r << 3 | r >> 2); o[1] = uint8_t(g << 2 | g >> 4); o[2] = uint8_t(bl << 3 | bl >> 2); o[3] = 255;
+        };
+        unpack(c0, p[0]); unpack(c1, p[1]);
+        const bool four = kind != 1 || c0 > c1;
+        for (int k = 0; k < 3; ++k)
+        {
+            p[2][k] = four ? uint8_t((2 * p[0][k] + p[1][k] + 1) / 3) : uint8_t((p[0][k] + p[1][k] + 1) / 2);
+            p[3][k] = four ? uint8_t((p[0][k] + 2 * p[1][k] + 1) / 3) : 0;
+        }
+        p[2][3] = 255; p[3][3] = four ? 255 : 0;
+        const uint32_t idx = uint32_t(cb[4] | cb[5] << 8 | cb[6] << 16 | uint32_t(cb[7]) << 24);
+        for (int i = 0; i < 16; ++i) std::memcpy(out[i], p[(idx >> (2 * i)) & 3], 4);
+        if (kind == 2)
+            for (int i = 0; i < 16; ++i) out[i][3] = uint8_t(((b[i / 2] >> (4 * (i & 1))) & 15) * 17);
+        else if (kind == 3)
+        {
+            const uint32_t a0 = b[0], a1 = b[1];
+            uint8_t v[8] = { uint8_t(a0), uint8_t(a1) };
+            if (a0 > a1) for (int i = 1; i < 7; ++i) v[i + 1] = uint8_t(((7 - i) * a0 + i * a1 + 3) / 7);
+            else { for (int i = 1; i < 5; ++i) v[i + 1] = uint8_t(((5 - i) * a0 + i * a1 + 2) / 5); v[6] = 0; v[7] = 255; }
+            uint64_t bits = 0;
+            for (int i = 0; i < 6; ++i) bits |= uint64_t(b[2 + i]) << (8 * i);
+            for (int i = 0; i < 16; ++i) out[i][3] = v[(bits >> (3 * i)) & 7];
+        }
+    }
+    void DiagGuestBake()
+    {
+        const uint32_t dest = diagBakeDest_.load();
+        const bool swap = diagBakeSwap_.load();
+        static std::atomic<int> n{0};
+        const int k = n.fetch_add(1);
+        if (k >= 16) return;
+        const std::string dir = DiagDir();
+        if (dir.empty()) return;
+        std::vector<uint8_t> img(size_t(512) * 512 * 4);
+        for (uint32_t y = 0; y < 512; ++y)
+            for (uint32_t x = 0; x < 512; ++x)
+            {
+                uint32_t v = GRead32(g_base, dest + GpuTiledOffset2D(x * 2, y * 2, 1024, 2) * 4);
+                if (!swap) v = (v & 0xFF00FF00u) | ((v >> 16) & 0xFFu) | ((v & 0xFFu) << 16);
+                uint8_t* o = &img[(size_t(y) * 512 + x) * 4];
+                o[0] = uint8_t(v); o[1] = uint8_t(v >> 8); o[2] = uint8_t(v >> 16); o[3] = uint8_t(v >> 24);
+            }
+        char name[64];
+        std::snprintf(name, sizeof(name), "/guest_%02u.bmp", diagBakeCount_.load());
+        DiagBmp(dir + name, img.data(), 512, 512, false);
+    }
+    void DiagCostumeTexture(const Texture& t, DXGI_FORMAT format, UINT w, UINT h, UINT rowPitch, const std::vector<uint8_t>& data)
+    {
+        const uint32_t dest = diagBakeDest_.load();
+        if (!dest) return;
+        const int64_t since = DiagNowMs() - diagBakeAtMs_.load();
+        if (since > 4000) return;
+        const bool dxt = t.format == FMT_DXT1 || t.format == FMT_DXT2_3 || t.format == FMT_DXT4_5;
+        const uint64_t span = uint64_t(std::max(t.pitch, t.width)) * std::max(t.height, 1u) * 4;
+        const bool inBake = uint64_t(t.base) < uint64_t(dest) + 1024 * 1024 * 4 && uint64_t(dest) < uint64_t(t.base) + span;
+        if (!inBake && !(dxt && t.width >= 256 && t.height >= 256)) return;
+        static std::mutex m;
+        std::lock_guard<std::mutex> lock(m);
+        static std::unordered_set<uint64_t> seen;
+        const uint32_t bake = diagBakeCount_.load();
+        if (!seen.insert(uint64_t(t.base) ^ (uint64_t(t.format) << 32) ^ (uint64_t(bake) << 40)).second) return;
+        if (diagGuestPending_.exchange(false)) DiagGuestBake();
+        static int lines = 0, dumps = 0;
+        if (lines++ < 300)
+            std::fprintf(stderr, "[costume-dump] bake #%u +%lld ms: tex %08X fmt %u %ux%u pitch %u %s endian %u swz %03X signs %02X mips %u..%u packed %d mipBase %08X%s -> %s\n",
+                         bake, (long long)since, t.base, t.format, t.width, t.height, t.pitch, t.tiled ? "tiled" : "linear", t.endian, t.swizzle,
+                         t.signs, t.mipMin, t.mipMax, int(t.packedMips), t.mipBase, inBake ? " (in the bake's memory)" : "",
+                         dumps < 40 ? "saved" : "not saved (limit)");
+        if (dumps >= 40) return;
+        std::vector<uint8_t> rgba(size_t(w) * h * 4);
+        if (format == DXGI_FORMAT_BC1_UNORM || format == DXGI_FORMAT_BC2_UNORM || format == DXGI_FORMAT_BC3_UNORM)
+        {
+            const int kind = format == DXGI_FORMAT_BC1_UNORM ? 1 : format == DXGI_FORMAT_BC2_UNORM ? 2 : 3;
+            const uint32_t blockBytes = kind == 1 ? 8 : 16;
+            for (uint32_t by = 0; by * 4 < h; ++by)
+                for (uint32_t bx = 0; bx * 4 < w; ++bx)
+                {
+                    const size_t at = size_t(by) * rowPitch + size_t(bx) * blockBytes;
+                    if (at + blockBytes > data.size()) continue;
+                    uint8_t px[16][4];
+                    DiagBcBlock(&data[at], kind, px);
+                    for (uint32_t i = 0; i < 16; ++i)
+                    {
+                        const uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                        if (x < w && y < h) std::memcpy(&rgba[(size_t(y) * w + x) * 4], px[i], 4);
+                    }
+                }
+        }
+        else if (format == DXGI_FORMAT_R8G8B8A8_UNORM)
+            for (uint32_t y = 0; y < h; ++y)
+                std::memcpy(&rgba[size_t(y) * w * 4], &data[size_t(y) * rowPitch], size_t(w) * 4);
+        else if (format == DXGI_FORMAT_R32G32B32A32_FLOAT)
+            for (uint32_t y = 0; y < h; ++y)
+                for (uint32_t x = 0; x < w * 4; ++x)
+                {
+                    float v;
+                    std::memcpy(&v, &data[size_t(y) * rowPitch + size_t(x) * 4], 4);
+                    rgba[size_t(y) * w * 4 + x] = uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+                }
+        else return;
+        ++dumps;
+        const uint32_t step = w >= 1024 ? 2 : 1, ow = w / step, oh = h / step;
+        std::vector<uint8_t> out(size_t(ow) * oh * 4);
+        bool solidAlpha = true;
+        for (uint32_t y = 0; y < oh; ++y)
+            for (uint32_t x = 0; x < ow; ++x)
+            {
+                std::memcpy(&out[(size_t(y) * ow + x) * 4], &rgba[(size_t(y) * step * w + x * step) * 4], 4);
+                if (out[(size_t(y) * ow + x) * 4 + 3] != 255) solidAlpha = false;
+            }
+        const std::string dir = DiagDir();
+        if (dir.empty()) return;
+        char name[96];
+        std::snprintf(name, sizeof(name), "/tex_%02d_bake%02u_%08X_f%u", dumps - 1, bake, t.base, t.format);
+        DiagBmp(dir + name + ".bmp", out.data(), int(ow), int(oh), false);
+        if (!solidAlpha) DiagBmp(dir + name + "_a.bmp", out.data(), int(ow), int(oh), true);
     }
 #endif
 
@@ -6437,6 +6616,9 @@ private:
             face.base += s * stride;
             DecodeForUpload(face, c, format, allocW, allocH, rowPitch, faces[s]);
         }
+#ifdef __ANDROID__
+        if (CostumeDumpOn() && !faces.empty()) DiagCostumeTexture(t, format, allocW, allocH, rowPitch, faces[0]);   // r44 diagnostic
+#endif
         size_t total = 0;
         for (const auto& f : faces) total += f.size();
         // Levels 1+ (2D textures only, MipLevelsFor): each decoded like the base from where

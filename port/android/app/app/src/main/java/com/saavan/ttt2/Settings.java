@@ -170,6 +170,9 @@ final class Settings {
         ALL.add(env(X, "Movie trace", "Logs the movie player's threads (for freeze reports).", "TTT2_MOVIE_TRACE", "",
             new String[] { "", "1" }, new String[] { "OFF", "ON" }));
         ALL.add(pref(X, "Save frames", "Saves the rendered frame once a second (slower). View with FRAMES.", "fbdump", "0", ONOFF_V, ONOFF_L));
+        // r44: diagnostic build - ON by default so the next SAVE LOGS has the costume pictures (OFF again in the fix build).
+        ALL.add(env(X, "Costume pictures (bug report)", "Saves each fighter's costume at every step (bakes folder, taken by SAVE LOGS). Slower fight intros.",
+            "TTT2_COSTUME_DUMP", "1", new String[] { "", "1" }, new String[] { "OFF", "ON" }));
         ALL.add(pref(X, "CPU renderer", "The slow software renderer, to tell GPU problems from game problems.", "cpu", "0", ONOFF_V, ONOFF_L));
     }
 
