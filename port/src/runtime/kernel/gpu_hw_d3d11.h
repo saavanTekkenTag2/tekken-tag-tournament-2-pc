@@ -2174,7 +2174,8 @@ public:
                         job = std::move(nq->jobs.front());
                         nq->jobs.pop_front();
                     }
-                    SnapWrite(job.path, job.img);
+                    if (job.img.data.empty()) std::remove(job.path.c_str());   // r46d: slot reused, no guest picture now
+                    else SnapWrite(job.path, job.img);
                 }
             }).detach();
             return nq;
@@ -2233,7 +2234,7 @@ public:
         u.img.format = format; u.img.w = w; u.img.h = h; u.img.rowPitch = rowPitch; u.img.data = data;
         u.hash = SnapHash(data); u.atMs = DiagNowMs(); u.bake = diagBakeCount_.load(); ++u.uploads; u.seq = dirty_.Current(); u.t = t;
         static int logged = 0;
-        if (logged++ < 300)
+        if (logged++ < 4000)
             std::fprintf(stderr, "[costume-snap] %lld ms: bake #%u: upload %u of tex %08X fmt %u %ux%u, hash %016llX\n",
                          (long long)u.atMs, u.bake, u.uploads, t.base, t.format, t.width, t.height, (unsigned long long)u.hash);
         if (snapPending_.insert(t.base).second) snapChecks_.push_back({ t.base, u.atMs + 1500, 1 });
@@ -2265,22 +2266,23 @@ public:
         DWORD granularity = 0;
         if (GetWriteWatch(0, g_base + (uint64_t(first) << 12), size_t(last - first) << 12, pages.data(), &count, &granularity) != 0) count = 0;
         static int logged = 0;
-        if (logged++ < 300)
+        if (logged++ < 4000)
             std::fprintf(stderr, "[costume-snap] %lld ms: tex %08X (bake #%u, %u uploads), %lld ms after its last upload: guest memory %s the GPU's copy"
                          " (%u of %u blocks differ); pages written since the last sync %u, newest write %u vs upload %u (round %d)\n",
                          (long long)DiagNowMs(), chk.base, u.bake, u.uploads, (long long)(DiagNowMs() - u.atMs),
                          same ? "MATCHES" : "DIFFERS FROM", differ, blocks, unsigned(count), dirty_.Newest(u.t.base, bytes), u.seq, chk.round);
-        if (chk.round == 1 && snapSaved_ < 40)
+        if (chk.round == 1)
         {
-            char name[96];
-            std::snprintf(name, sizeof(name), "snap_%02d_%08X_gpu.bmp", snapSaved_, chk.base);
+            // r46d: the last 40 textures (picture slots reused): snap_SS_gpu.bmp / snap_SS_guest.bmp, slot named in the log
+            const int slot = snapSaved_ % 40;
+            std::fprintf(stderr, "[costume-snap] picture slot %02d = tex %08X (bake #%u, %ux%u fmt %u)\n",
+                         slot, chk.base, u.bake, u.t.width, u.t.height, u.t.format);
+            char name[64];
+            std::snprintf(name, sizeof(name), "snap_%02d_gpu.bmp", slot);
             SnapSave(name, u.img);
-            if (!same)
-            {
-                g.data = std::move(data);
-                std::snprintf(name, sizeof(name), "snap_%02d_%08X_guest.bmp", snapSaved_, chk.base);
-                SnapSave(name, g);
-            }
+            std::snprintf(name, sizeof(name), "snap_%02d_guest.bmp", slot);
+            if (!same) { g.data = std::move(data); SnapSave(name, g); }
+            else SnapSave(name, SnapImage{});
             ++snapSaved_;
         }
         if (chk.round == 1) snapChecks_.push_back({ chk.base, u.atMs + 4000, 2 });
