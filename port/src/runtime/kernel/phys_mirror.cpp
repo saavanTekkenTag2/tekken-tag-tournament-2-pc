@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <mutex>
 #include <vector>
 
@@ -39,6 +40,9 @@ std::atomic<uint32_t> g_generation{ 0 };     // bumped by every invalidation
 std::atomic<uint64_t> g_fills{ 0 }, g_writeBacks{ 0 };
 
 uint8_t* CView(uint32_t chunk) { return g_mirrorBase + VIEW_C + size_t(chunk) * CHUNK; }
+// r45 bake trace: when the CPU last opened a chunk (same clock as gpu_hw's [bake-trace] lines)
+long long NowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+long long g_lastFillMs = 0;
 uint8_t* AView(uint32_t chunk) { return g_mirrorBase + VIEW_A + size_t(chunk) * CHUNK; }
 
 // Copy A -> C page by page, opening each page only once it is about to be written, so another
@@ -55,6 +59,7 @@ void Fill(uint32_t chunk)
         std::memcpy(c + p, a + p, PAGE);
     }
     ResetWriteWatch(c, CHUNK);               // only guest writes from here on count
+    g_lastFillMs = NowMs();                  // r45 bake trace
     g_open[chunk] = 1;
     g_openList.push_back(chunk);
     g_fills.fetch_add(1, std::memory_order_relaxed);
@@ -169,8 +174,17 @@ void PhysMirrorInvalidate(uint32_t start, uint32_t size)
     std::lock_guard<std::mutex> lock(g_mirrorMutex);
     g_generation.fetch_add(1, std::memory_order_acq_rel);
     bool closed = false;
-    for (uint32_t chunk = phys / CHUNK; uint64_t(chunk) * CHUNK < end; ++chunk)
-        if (g_open[chunk]) { Close(chunk); closed = true; }
+    uint32_t openChunks = 0, chunks = 0;
+    for (uint32_t chunk = phys / CHUNK; uint64_t(chunk) * CHUNK < end; ++chunk, ++chunks)
+        if (g_open[chunk]) { Close(chunk); closed = true; ++openChunks; }
+    // r45 bake trace: a resolve the size of a costume bake (1024x1024) - were the CPU's reads of the last one still going on?
+    static int traced = 0;
+    if (size == (8u << 20) && traced < 400)    // 1024x1024 (the costume bakes); not the 1280x720 frames
+    {
+        ++traced;
+        std::fprintf(stderr, "[bake-trace] %lld ms: GPU resolves into %08X (%u KB): %u of its %u chunks open in the CPU's view, last chunk opened %lld ms ago\n",
+                     NowMs(), start, size >> 10, openChunks, chunks, g_lastFillMs ? NowMs() - g_lastFillMs : -1);
+    }
     if (closed)
     {
         std::vector<uint32_t> still;

@@ -1918,7 +1918,14 @@ public:
     static int64_t DiagNowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
     void NoteBake(uint32_t dest, bool swapRB)
     {
-        if (!CostumeDumpOn()) return;
+        // r45: every CPU read of a costume bake, for the bake trace and the costume guard
+        static int traced = 0;
+        if (traced < 400)
+        {
+            ++traced;
+            std::fprintf(stderr, "[bake-trace] %lld ms: CPU reads bake %08X (pass %u), resolved %.1f ms before\n",
+                         (long long)DiagNowMs(), dest, diagBakeCount_.load() + 1, lastStagedAgeMs_);
+        }
         diagBakeDest_ = dest; diagBakeSwap_ = swapRB; diagBakeAtMs_ = DiagNowMs();
         diagBakeCount_.fetch_add(1); diagGuestPending_ = true;
     }
@@ -2081,6 +2088,38 @@ public:
         std::snprintf(name, sizeof(name), "/tex_%02d_bake%02u_%08X_f%u", dumps - 1, bake, t.base, t.format);
         DiagBmp(dir + name + ".bmp", out.data(), int(ow), int(oh), false);
         if (!solidAlpha) DiagBmp(dir + name + "_a.bmp", out.data(), int(ow), int(oh), true);
+    }
+
+    // r45 COSTUME GUARD (TTT2_COSTUME_GUARD = ms, default 30; 0 = off). MEASURED v1.0.7 (2026-12-16/17): with the
+    // costume pictures saved - about 20 ms on this thread per costume texture after each bake - every costume came
+    // out clean (bakes 1-34); from bake 35, past the 40-picture limit, Armor King, Anna and Lei were speckled with
+    // red/purple turned green. So the command processor pauses as long here, at the same point: up to 3 times
+    // per bake. A stopgap until the bake trace ([bake-trace]) shows which access it orders.
+    static int CostumeGuardMs()
+    {
+        static const int ms = [] { const char* e = std::getenv("TTT2_COSTUME_GUARD"); return e && *e ? std::max(0, std::min(200, std::atoi(e))) : 30; }();
+        return ms;
+    }
+    uint32_t guardBake_ = 0;
+    int guardTimes_ = 0;
+    void CostumeGuard(const Texture& t)
+    {
+        const int ms = CostumeGuardMs();
+        const uint32_t dest = diagBakeDest_.load();
+        if (!ms || !dest || DiagNowMs() - diagBakeAtMs_.load() > 4000) return;
+        const bool dxt = t.format == FMT_DXT1 || t.format == FMT_DXT2_3 || t.format == FMT_DXT4_5;
+        const uint64_t span = uint64_t(std::max(t.pitch, t.width)) * std::max(t.height, 1u) * 4;
+        const bool inBake = uint64_t(t.base) < uint64_t(dest) + 1024 * 1024 * 4 && uint64_t(dest) < uint64_t(t.base) + span;
+        if (!inBake && !(dxt && t.width >= 256 && t.height >= 256)) return;
+        const uint32_t bake = diagBakeCount_.load();
+        if (bake != guardBake_) { guardBake_ = bake; guardTimes_ = 0; }
+        if (guardTimes_ >= 3) return;
+        ++guardTimes_;
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        static int traced = 0;
+        if (traced++ < 300)
+            std::fprintf(stderr, "[bake-trace] %lld ms: costume guard paused %d ms before texture %08X (pass %u)\n",
+                         (long long)DiagNowMs(), ms, t.base, bake);
     }
 #endif
 
@@ -6618,6 +6657,7 @@ private:
         }
 #ifdef __ANDROID__
         if (CostumeDumpOn() && !faces.empty()) DiagCostumeTexture(t, format, allocW, allocH, rowPitch, faces[0]);   // r44 diagnostic
+        if (!faces.empty()) CostumeGuard(t);                                                                            // r45
 #endif
         size_t total = 0;
         for (const auto& f : faces) total += f.size();

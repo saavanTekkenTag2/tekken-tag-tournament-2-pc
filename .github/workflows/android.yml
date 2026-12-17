@@ -242,10 +242,17 @@ jobs:
           cd port/android/app
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           VC=$(git -C "$GITHUB_WORKSPACE" rev-list --count HEAD)
-          "$D/gradle-8.9/bin/gradle" --no-daemon -q assembleRelease \
-            -Pttt2.jniLibs="$OUT/jniLibs" -Pttt2.sdlJava="$D/SDL2/android-project/app/src/main/java" -Pttt2.versionCode="$VC" \
-            -Pttt2.keystore=/tmp/ttt2-release.jks -Pttt2.storePassword="$KEYSTORE_PASSWORD" -Pttt2.keyAlias="$KEY_ALIAS" \
-            -Pttt2.keyPassword="$KEYSTORE_PASSWORD" > "$LOGS/gradle.log" 2>&1 || { grep -E 'error|FAILED|What went wrong' -A3 "$LOGS/gradle.log" | head -40; exit 1; }
+          # Maven Central answers 429 (Too Many Requests) at times: up to 4 tries, waiting longer each time
+          for try in 1 2 3 4; do
+            if "$D/gradle-8.9/bin/gradle" --no-daemon -q assembleRelease \
+              -Pttt2.jniLibs="$OUT/jniLibs" -Pttt2.sdlJava="$D/SDL2/android-project/app/src/main/java" -Pttt2.versionCode="$VC" \
+              -Pttt2.keystore=/tmp/ttt2-release.jks -Pttt2.storePassword="$KEYSTORE_PASSWORD" -Pttt2.keyAlias="$KEY_ALIAS" \
+              -Pttt2.keyPassword="$KEYSTORE_PASSWORD" > "$LOGS/gradle.log" 2>&1; then break; fi
+            if [ "$try" = 4 ] || ! grep -qE '429|Too Many Requests|Could not (GET|resolve)' "$LOGS/gradle.log"; then
+              grep -E 'error|FAILED|What went wrong' -A3 "$LOGS/gradle.log" | head -40; exit 1
+            fi
+            echo "Gradle download refused (try $try) - waiting $((try * 60)) s"; sleep $((try * 60))
+          done
           rm -f /tmp/ttt2-release.jks
           VN=$(sed -n "s/.*findProperty('ttt2.versionName') ?: '\([0-9.]*\)'.*/\1/p" app/build.gradle)
           cp app/build/outputs/apk/release/app-release.apk "$OUT/TTT2-Android-v$VN.apk"
