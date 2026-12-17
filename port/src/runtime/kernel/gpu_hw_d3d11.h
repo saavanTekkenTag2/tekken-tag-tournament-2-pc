@@ -1466,13 +1466,15 @@ public:
             for (uint32_t slot = 0; slot < 32; ++slot)
                 if (textureSlots & (1u << slot)) traceKey = traceKey * 1099511628211ull ^ (regs[0x4800 + slot * 6 + 1] & ~0xFFFu) ^ (uint64_t(regs[0x4800 + slot * 6 + 2]) << 32);
             bool fresh = false;
-            if (bakeLike && traced.load(std::memory_order_relaxed) < 400) { std::lock_guard l(traceMutex); fresh = traceSeen.insert(traceKey).second; }
+            if (bakeLike && traced.load(std::memory_order_relaxed) < 1500) { std::lock_guard l(traceMutex); fresh = traceSeen.insert(traceKey).second; }
             if (fresh)
             {
                 const int n = traced.fetch_add(1);
                 const float* pc = reinterpret_cast<const float*>(regs + 0x4400);
-                std::fprintf(stderr, "[bake-trace] #%d target %05X pitch %u native %d slots %08X ps c0=(%.3f %.3f %.3f %.3f) c1=(%.3f %.3f %.3f %.3f) c2=(%.3f %.3f %.3f %.3f) c3=(%.3f %.3f %.3f %.3f)\n",
-                             n, st.colorBase, st.pitch, int(nativeColors_.count(st.colorBase)), textureSlots, pc[0], pc[1], pc[2], pc[3], pc[4], pc[5], pc[6], pc[7],
+                // r48: the multisampling and alpha-to-coverage state too (green / magenta speckle = unaveraged samples?)
+                std::fprintf(stderr, "[bake-trace] #%d target %05X pitch %u native %d slots %08X msaa %u colorcontrol %08X (alpha-to-mask %u) blend %08X surface %08X ps c0=(%.3f %.3f %.3f %.3f) c1=(%.3f %.3f %.3f %.3f) c2=(%.3f %.3f %.3f %.3f) c3=(%.3f %.3f %.3f %.3f)\n",
+                             n, st.colorBase, st.pitch, int(nativeColors_.count(st.colorBase)), textureSlots, (regs[0x2000] >> 16) & 3u, regs[0x2202],
+                             (regs[0x2202] >> 4) & 1u, regs[0x2201], regs[0x2000], pc[0], pc[1], pc[2], pc[3], pc[4], pc[5], pc[6], pc[7],
                              pc[8], pc[9], pc[10], pc[11], pc[12], pc[13], pc[14], pc[15]);
                 for (uint32_t slot = 0; slot < 32; ++slot)
                 {
