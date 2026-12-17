@@ -1,9 +1,10 @@
 pluginManagement {
-    repositories { google(); mavenCentral(); gradlePluginPortal() }
+    // r46c: Google's mirror of Maven Central first (repo.maven.apache.org answers 429 Too Many Requests to CI runners)
+    repositories { google(); maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }; mavenCentral(); gradlePluginPortal() }
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); mavenCentral() }
+    repositories { google(); maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }; mavenCentral() }
 }
 rootProject.name = 'TTT2Android'
 include ':app'

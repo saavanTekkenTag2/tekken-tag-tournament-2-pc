@@ -230,6 +230,15 @@ jobs:
           done
           ls -la "$J"
 
+      - name: Gradle downloads (cached between builds)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('port/android/app/**/*.gradle') }}
+          restore-keys: gradle-
+
       - name: Signed APK
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
