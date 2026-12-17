@@ -13,6 +13,9 @@
 #include "profiles.h"
 #include "steam_net.h"
 #include "title_server.h"
+#ifdef __ANDROID__
+#include "../../../android/runtime/netbridge_android.h"   // r47: the phone's player key
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -48,6 +51,12 @@ std::atomic<uint64_t> g_local{ 0 };
 SOCKET g_socket = INVALID_SOCKET;
 Receiver g_receiver = nullptr;
 bool g_steam = false;
+// r47 (Android, no Steam): the player is the phone's key (netbridge DeviceId); matches go through the community
+// server's relay (server-cf RELAY_SEND), packets of up to 1199 bytes - longer ones in pieces (byte 0 of each: bit 0
+// reliable, bit 1 more pieces follow). The server passes one player's packets on in order, so pieces arrive in order.
+bool g_device = false;
+std::mutex g_pieceMutex;
+std::map<uint64_t, std::vector<uint8_t>> g_pieces;          // from -> the packet being put together
 // The community server players find each other on (sessions, invites, GIN); matches still run over this
 // transport (Steam P2P). std::atomic_load / _store: matchmaking reads it from the game's threads.
 std::shared_ptr<community::Client> g_server;
@@ -287,6 +296,45 @@ void ReceiveLoop()
 
 } // namespace
 
+namespace {
+void RelayIn(uint64_t from, const uint8_t* data, size_t size)
+{
+    if (!size) return;
+    const uint8_t head = data[0];
+    const Channel channel = (head & 1) ? Channel::Reliable : Channel::Unreliable;
+    std::vector<uint8_t> whole;
+    {
+        std::lock_guard l(g_pieceMutex);
+        std::vector<uint8_t>& acc = g_pieces[from];
+        if (acc.size() + size > (1u << 20)) { acc.clear(); return; }           // nothing the game sends is this big
+        acc.insert(acc.end(), data + 1, data + size);
+        if (head & 2) return;                                                   // more pieces follow
+        whole.swap(acc);
+        g_pieces.erase(from);
+    }
+    Deliver(from, channel, whole.data(), whole.size());
+}
+
+bool RelaySend(uint64_t peer, Channel channel, const void* data, size_t size)
+{
+    const std::shared_ptr<community::Client> server = std::atomic_load(&g_server);
+    if (!server || !server->Relay()) return false;
+    constexpr size_t kPiece = 1199;
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    uint8_t buf[kPiece + 1];
+    size_t at = 0;
+    do
+    {
+        const size_t n = std::min(kPiece, size - at);
+        buf[0] = uint8_t((channel == Channel::Reliable ? 1 : 0) | (at + n < size ? 2 : 0));
+        if (n) std::memcpy(buf + 1, p + at, n);
+        if (!server->RelaySend(peer, buf, n + 1)) return false;
+        at += n;
+    } while (at < size);
+    return true;
+}
+} // namespace
+
 std::string KnownServersFile()
 {
     if (const char* e = std::getenv("TTT2_KNOWN_SERVERS")) return e;
@@ -320,6 +368,20 @@ bool LoginOptions(const std::string& address, const std::string& password, commu
                 if (FILE* f = std::fopen(dump, "wb")) { std::fprintf(f, "%s\n%s\n", identity.c_str(), hex.c_str()); std::fclose(f); }
             return hex;
         };
+    }
+    else if (g_device)
+    {
+        // r47: the phone's player key; the login is signed for this server's identity (server/PROTOCOL.md "Device logins")
+        o.steamId = g_local.load();
+        o.ticket = [](const std::string& identity) {
+#ifdef __ANDROID__
+            return netbridge::DeviceTicket(identity);
+#else
+            (void)identity;
+            return std::string();
+#endif
+        };
+        o.relay = RelayIn;
     }
     else
     {
@@ -359,7 +421,8 @@ bool ConnectServer(const std::string& address, const std::string& password, comm
     std::shared_ptr<community::Client> old = std::atomic_exchange(&g_server, client);
     g_serverActive = true;
     if (old) old->Disconnect();
-    std::fprintf(stderr, "[net] network: community server %s (matches over %s)\n", address.c_str(), g_steam ? "Steam P2P" : "loopback");
+    std::fprintf(stderr, "[net] network: community server %s (matches over %s)\n", address.c_str(),
+                 g_steam ? "Steam P2P" : g_device ? (client->Relay() ? "the server's relay" : "nothing: this server has no relay") : "loopback");
     TitleServerShareOwnFiles(client);   // this player's license, for the others to view
     return true;
 }
@@ -431,6 +494,19 @@ bool Start(Receiver receiver)
     const char* choice = std::getenv("TTT2_NET");
     const bool wantLoopback = choice && std::strcmp(choice, "loopback") == 0;
     const bool needSteam = choice && std::strcmp(choice, "steam") == 0;
+#ifdef __ANDROID__
+    // r47: a phone is its player key; it plays on community servers (their relay), never alone on loopback
+    if (!wantLoopback)
+        if (const uint64_t id = netbridge::DeviceId())
+        {
+            g_receiver = receiver;
+            g_device = true;
+            g_local = id;
+            g_started = true;
+            std::fprintf(stderr, "[net] phone player %016llX: online through community servers\n", (unsigned long long)id);
+            return true;
+        }
+#endif
     if (!wantLoopback)
     {
         g_receiver = receiver;
@@ -483,6 +559,7 @@ const char* BackendName() { return g_serverActive.load() ? "server" : g_steam ? 
 bool Send(uint64_t peer, Channel channel, const void* data, size_t size)
 {
     if (g_steam) return steamnet::Send(peer, channel == Channel::Reliable, data, size);
+    if (g_device) return RelaySend(peer, channel, data, size);   // r47
     if (!g_started || (peer & 0xFFFFFFFF00000000ull) != kLoopTag || size + 1 > 65507) return false;
     sockaddr_in to{};
     to.sin_family = AF_INET;

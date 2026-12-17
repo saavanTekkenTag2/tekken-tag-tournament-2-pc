@@ -90,6 +90,7 @@ set(RUNTIME_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/android_main.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/audio_output_android.cpp"   # XAudio2 -> AAudio
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/community_tls_android.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/netbridge_android.cpp"     # r47: TLS sockets + the player key (NetBridge.java)
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/abi_bridges.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3dcompile_vkd3d.cpp"      # D3DCompile over vkd3d-shader
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/android_install.cpp"       # disc + TU3 -> game folder (JNI)

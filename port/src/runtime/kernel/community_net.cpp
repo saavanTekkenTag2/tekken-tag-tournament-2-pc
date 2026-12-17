@@ -27,10 +27,10 @@ namespace {
 // server/PROTOCOL.md
 enum : uint8_t { kHello = 1, kAuth = 2, kPing = 3, kSessionPut = 4, kSessionDel = 5, kSessionList = 6, kSessionGet = 7, kInviteSend = 8,
                  kGinRequest = 9, kStatsWrite = 10, kStatsBoard = 11, kStatsPlayers = 12, kArbRegister = 13, kPeerCheck = 14, kXuidNames = 15,
-                 kMatchEvent = 16, kFilePut = 17, kFileGet = 18, kOwnRanks = 19, kFileDel = 20,
+                 kMatchEvent = 16, kFilePut = 17, kFileGet = 18, kOwnRanks = 19, kFileDel = 20, kRelaySend = 22,
                  kWelcome = 101, kError = 102, kPong = 103, kListResult = 104, kGetResult = 105, kInvite = 106,
                  kNotice = 109, kGinResponse = 110, kStatsResult = 111, kPeerResult = 112, kNamesResult = 113,
-                 kFileResult = 114 };
+                 kFileResult = 114, kRelayData = 117 };
 enum : uint8_t { kInfoReq = 1, kInfo = 2 };
 constexpr uint32_t kInfoMagic = 0x49535454;     // "TTSI" little-endian
 constexpr size_t kInfoReqMinSize = 128;
@@ -215,6 +215,7 @@ struct Client::Impl
     bool matches = false;                      // ... records matches (bit 3)
     bool files = false;                        // ... keeps the players' license files (bit 4)
     bool serverRanks = false;                  // ... the ranks are its own (bit 5)
+    bool relay = false;                        // r47: ... passes match packets on (bit 7, server-cf)
     std::string serverKey;                     // the server key's fingerprint (64 hex digits): which server this is
     std::atomic<uint64_t> banUntil{ ~0ull };   // ERROR 6's until (~0: not said)
     std::set<uint32_t> outstanding;            // requests still waited for (answers to others are dropped)
@@ -224,7 +225,7 @@ struct Client::Impl
     std::atomic<int> rttMs{ -1 };
     std::atomic<int64_t> pingSentUs{ 0 };
 
-    void Queue(uint8_t type, const std::vector<uint8_t>& payload)
+    bool Queue(uint8_t type, const std::vector<uint8_t>& payload, size_t limit = 256)
     {
         std::vector<uint8_t> frame(5 + payload.size());
         const uint32_t size = uint32_t(1 + payload.size());
@@ -233,10 +234,11 @@ struct Client::Impl
         if (!payload.empty()) std::memcpy(frame.data() + 5, payload.data(), payload.size());
         {
             std::lock_guard l(outMutex);
-            if (outQueue.size() > 256) return;          // a stuck connection: the reader will notice
+            if (outQueue.size() > limit) return false;  // a stuck connection: the reader will notice
             outQueue.push_back(std::move(frame));
         }
         outCv.notify_one();
+        return true;
     }
 
     // ---- control
@@ -382,6 +384,12 @@ struct Client::Impl
         case kNotice:
             std::fprintf(stderr, "[community] server notice: %s\n", Clean(r.Str(400), 200).c_str());
             break;
+        case kRelayData:                                 // r47: a match packet from another player of this server
+        {
+            const uint64_t from = r.U64();
+            if (r.ok() && opts.relay) opts.relay(from, r.p, r.n);
+            break;
+        }
         case kError:
         {
             const uint32_t code = r.U32();
@@ -604,6 +612,7 @@ bool Client::Connect(const Options& opts, Welcome& welcome, std::string& error)
     m.matches = welcome.matches;
     m.files = welcome.files;
     m.serverRanks = welcome.serverRanks;
+    m.relay = (flags & 128) != 0;
     m.serverKey = fingerprint;
     welcome.name = Clean(r.Str(256), 64);
     welcome.region = Clean(r.Str(64), 32);
@@ -784,6 +793,18 @@ void Client::WriteStats(uint64_t sessionId, uint64_t ownXuid, uint64_t subjectXu
         }
     }
     impl_->Queue(kStatsWrite, w.b);
+}
+
+bool Client::Relay() const { return impl_->relay; }
+
+bool Client::RelaySend(uint64_t peer, const void* data, size_t size)
+{
+    Impl& m = *impl_;
+    if (!m.connected || !m.relay || size > 1200) return false;
+    Writer w;
+    w.U64(peer);
+    w.Raw(data, size);
+    return m.Queue(kRelaySend, w.b, 4096);       // match packets come in bursts (a stuck connection still ends)
 }
 
 int Client::PeerOnServer(uint64_t peer, int timeoutMs)

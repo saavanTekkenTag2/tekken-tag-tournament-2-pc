@@ -2271,7 +2271,7 @@ public:
                          " (%u of %u blocks differ); pages written since the last sync %u, newest write %u vs upload %u (round %d)\n",
                          (long long)DiagNowMs(), chk.base, u.bake, u.uploads, (long long)(DiagNowMs() - u.atMs),
                          same ? "MATCHES" : "DIFFERS FROM", differ, blocks, unsigned(count), dirty_.Newest(u.t.base, bytes), u.seq, chk.round);
-        if (chk.round == 1)
+        if (chk.round == 1 && u.uploads >= 2)                         // r47: costumes only (the stage's textures: 1 upload)
         {
             // r46d: the last 40 textures (picture slots reused): snap_SS_gpu.bmp / snap_SS_guest.bmp, slot named in the log
             const int slot = snapSaved_ % 40;

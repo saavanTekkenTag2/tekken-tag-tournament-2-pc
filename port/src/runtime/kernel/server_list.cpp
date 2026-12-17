@@ -164,6 +164,17 @@ void Load()
                                          [&](const Saved& s) { return !community::ParseAddress(s.address, host, port); }),
                           g_store.servers.end());
     std::erase_if(g_store.bans, [](const Ban& b) { return b.address.empty() || !Active(b); });
+#ifdef __ANDROID__
+    // r47: the CATONIX online server is always in the list; on a first run (no servers.ini) it is the network too.
+    {
+        const char* const kCatonix = "ttt2-online.indurkarsavanru.workers.dev";
+        const bool firstRun = !in.is_open() || (g_store.servers.empty() && g_store.current.empty());
+        bool have = false;
+        for (const Saved& s : g_store.servers) have = have || SameAddress(s.address, kCatonix);
+        if (!have) g_store.servers.insert(g_store.servers.begin(), Saved{ kCatonix, "CATONIX Online", "" });
+        if (firstRun) g_store.current = kCatonix;
+    }
+#endif
     std::fprintf(stderr, "[servers] %zu saved, network %s (%s)\n", g_store.servers.size(),
                  g_store.current.empty() ? "STEAM" : g_store.current.c_str(), FilePath().c_str());
 }

@@ -29,6 +29,8 @@ struct Options
     std::string clientVersion;
     std::string knownServersFile;             // pinned server keys (trust on first use)
     int timeoutMs = 8000;
+    // r47: a match packet the server passed on (RELAY_DATA: from, payload), on the client's reader thread.
+    std::function<void(uint64_t from, const uint8_t* data, size_t size)> relay;
 };
 
 // Why a server turned a login away (server/PROTOCOL.md ERROR codes); Client::Refusal() after a failed Connect.
@@ -141,6 +143,10 @@ public:
                    const std::vector<uint16_t>& columns, StatPage& page, int timeoutMs);
     bool ReadPlayers(uint32_t view, const std::vector<uint64_t>& xuids, const std::vector<uint16_t>& columns,
                      StatPage& page, int timeoutMs);
+
+    // r47: does this server pass match packets on (WELCOME flag 128)? RelaySend queues one (at most 1200 bytes) to `peer`.
+    bool Relay() const;
+    bool RelaySend(uint64_t peer, const void* data, size_t size);
 
     // Diagnostics: the round trip to the server (its PING / PONG).
     struct Stats { int rttMs = -1; };
