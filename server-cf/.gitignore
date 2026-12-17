@@ -1,0 +1,4 @@
+node_modules/
+.wrangler/
+deploy.log
+url.txt

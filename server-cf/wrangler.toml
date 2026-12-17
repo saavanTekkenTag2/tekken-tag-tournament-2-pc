@@ -1,0 +1,22 @@
+name = "ttt2-online"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Free plan: SQLite-backed Durable Objects only (this server keeps no storage; the class must still be declared so).
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]
+
+[vars]
+NAME = "CATONIX Online"
+REGION = "asia"
+MOTD = "Welcome to TEKKEN TAG TOURNAMENT 2 online!"
+PROTOCOLS = "ttt2-port-13-rollback"
+MAX_PLAYERS = "500"
+# PC players' Steam IDs are not checked here (no Steam Web API key): keep false until PC cross-play is ready.
+TRUST_STEAM_IDS = "false"
+RELAY = "on"
