@@ -67,7 +67,7 @@ import java.util.zip.ZipOutputStream;
  * Game folder, saves and logs: Android/data/com.saavan.ttt2/files.
  */
 public class LauncherActivity extends Activity {
-    private static final int PICK_ISO = 1, PICK_TU = 2, PICK_FOLDER = 3, PICK_DLC_DIR = 4, PICK_DLC_FILES = 5;
+    private static final int PICK_ISO = 1, PICK_TU = 2, PICK_FOLDER = 3, PICK_DLC_DIR = 4, PICK_DLC_FILES = 5, PICK_DRIVER = 6;
 
     // The game's colours: Tekken red, steel / silver, smoke violet, ink black.
     static final int RED = Color.rgb(226, 22, 34), RED_DARK = Color.rgb(120, 8, 16), SILVER = Color.rgb(222, 224, 232),
@@ -919,6 +919,10 @@ public class LauncherActivity extends Activity {
             "Prepares every graphics shader now (one time, 10-40 minutes) so matches start without missing stages or characters.", this::startShaderBuild), llp(-1, -2, 6));
         list.addView(actionRow("ADD DLC", "Your own DLC packages (Bonus Tracks, Bonus Movies...). Installed now: " + dlcCount() + ".", this::chooseDlc), llp(-1, -2, 6));
         if (dlcCount() > 0) list.addView(actionRow("REMOVE DLC", "Takes the added DLC out of the game.", this::removeDlc), llp(-1, -2, 6));
+        final String drv = prefs.getString("vk_driver", "");
+        list.addView(actionRow("GPU DRIVER: " + (drv.isEmpty() ? "PHONE'S OWN" : drv.toUpperCase(java.util.Locale.ROOT)),
+            "A custom Vulkan driver (Turnip and others, as .zip) can run the game faster or smoother on Adreno GPUs. Import one, then pick it.",
+            () -> chooseDriver(list)), llp(-1, -2, 6));
         list.addView(actionRow("EDIT TOUCH CONTROLS", "Move, resize and fade each on-screen button.", () -> startActivity(new Intent(this, ControlsEditorActivity.class))), llp(-1, -2, 6));
         // r39: costume test mode - every graphics cache off (slow), to find the white clothes.
         final boolean ct = prefs.getBoolean("costume_test", false);
@@ -937,6 +941,84 @@ public class LauncherActivity extends Activity {
                 Settings.resetAll(this);
                 toastStatus("Options reset to the defaults.");
             }).setNegativeButton("Cancel", null).show()), llp(-1, -2, 6));
+    }
+
+    // ================================================================ r49: custom GPU drivers
+    private java.io.File driversDir() { java.io.File d = new java.io.File(getFilesDir(), "drivers"); d.mkdirs(); return d; }
+
+    private void chooseDriver(LinearLayout list) {
+        java.io.File[] dirs = driversDir().listFiles(java.io.File::isDirectory);
+        final List<String> names = new ArrayList<>();
+        if (dirs != null) for (java.io.File f : dirs) if (Settings.driverLibrary(f) != null) names.add(f.getName());
+        java.util.Collections.sort(names);
+        final String current = prefs.getString("vk_driver", "");
+        final List<String> items = new ArrayList<>();
+        items.add((current.isEmpty() ? "\u2713  " : "     ") + "Phone's own driver (default)");
+        for (String n : names) items.add((n.equals(current) ? "\u2713  " : "     ") + n);
+        items.add("+  Import a driver (.zip)...");
+        if (!names.isEmpty()) items.add("-  Delete a driver...");
+        new AlertDialog.Builder(this).setTitle("GPU driver").setItems(items.toArray(new String[0]), (d, which) -> {
+            if (which == 0) { prefs.edit().putString("vk_driver", "").apply(); toastStatus("GPU driver: the phone's own."); fillOptions(list); }
+            else if (which <= names.size()) {
+                prefs.edit().putString("vk_driver", names.get(which - 1)).apply();
+                toastStatus("GPU driver: " + names.get(which - 1) + " (if the game will not start, pick the phone's own again).");
+                fillOptions(list);
+            }
+            else if (which == names.size() + 1) pick(PICK_DRIVER);
+            else new AlertDialog.Builder(this).setTitle("Delete a driver").setItems(names.toArray(new String[0]), (d2, w2) -> {
+                String n = names.get(w2);
+                deleteTree(new java.io.File(driversDir(), n));
+                if (n.equals(prefs.getString("vk_driver", ""))) prefs.edit().putString("vk_driver", "").apply();
+                toastStatus("Deleted " + n + ".");
+                fillOptions(list);
+            }).show();
+        }).show();
+    }
+
+    private static void deleteTree(java.io.File f) {
+        java.io.File[] kids = f.listFiles();
+        if (kids != null) for (java.io.File k : kids) deleteTree(k);
+        f.delete();
+    }
+
+    /** A driver package (.zip: the driver's .so and meta.json) into the app's own storage (drivers can only load from there). */
+    private void importDriver(Uri uri) {
+        toastStatus("Importing the driver...");
+        new Thread(() -> {
+            String result;
+            String base = nameOf(uri.toString(), "driver").replaceAll("(?i)\\.zip$", "").replaceAll("[^A-Za-z0-9._-]", "_");
+            if (base.isEmpty()) base = "driver";
+            java.io.File dir = new java.io.File(driversDir(), base);
+            deleteTree(dir);
+            dir.mkdirs();
+            int files = 0;
+            try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                 java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(in))) {
+                java.util.zip.ZipEntry e;
+                byte[] buf = new byte[1 << 16];
+                while ((e = zip.getNextEntry()) != null) {
+                    if (e.isDirectory()) continue;
+                    String name = new java.io.File(e.getName()).getName();      // flattened: no folders, no ".."
+                    if (name.isEmpty() || name.startsWith(".")) continue;
+                    try (java.io.OutputStream out = new java.io.FileOutputStream(new java.io.File(dir, name))) {
+                        int n;
+                        while ((n = zip.read(buf)) > 0) out.write(buf, 0, n);
+                    }
+                    files++;
+                }
+                String lib = Settings.driverLibrary(dir);
+                if (lib == null) { deleteTree(dir); result = "That zip has no driver (.so) inside."; }
+                else {
+                    prefs.edit().putString("vk_driver", base).apply();
+                    result = "Driver " + base + " imported (" + lib + ") and chosen. If the game will not start, pick the phone's own driver again.";
+                }
+            } catch (Exception ex) {
+                deleteTree(dir);
+                result = "The driver could not be imported: " + ex.getMessage();
+            }
+            final String msg = result;
+            runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("GPU driver").setMessage(msg).setPositiveButton("OK", null).show());
+        }, "ttt2-driver").start();
     }
 
     private void editCustom() {
@@ -1215,6 +1297,7 @@ public class LauncherActivity extends Activity {
         if (result != RESULT_OK || data == null) return;
         if (request == PICK_DLC_FILES || request == PICK_DLC_DIR) { addDlc(request, data); return; }
         if (data.getData() == null) return;
+        if (request == PICK_DRIVER) { importDriver(data.getData()); return; }      // r49
         Uri uri = data.getData();
         try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
         if (request == PICK_FOLDER) prefs.edit().putString("folder", uri.toString()).remove("iso").apply();

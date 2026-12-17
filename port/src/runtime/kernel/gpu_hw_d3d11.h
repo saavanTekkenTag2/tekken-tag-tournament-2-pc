@@ -1871,6 +1871,9 @@ public:
             if (r.pitch == 1024 && r.height == 1024 && px.size() >= size_t(1024) * 1024) { DumpBake(px); NoteBake(rs, r.swapRB); }
 #endif
             Scatter(rs, r, px, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+#ifdef __ANDROID__
+            if (r.pitch == 1024 && r.height == 1024 && px.size() >= size_t(1024) * 1024 && CostumeSnapOn()) BakeSpeckleCheck(rs, r.swapRB, px);   // r49
+#endif
         }
         return pending;
     }
@@ -2227,6 +2230,69 @@ public:
             for (uint32_t x = 0; x < ow; ++x)
                 std::memcpy(&out[(size_t(y) * ow + x) * 4], &rgba[(size_t(y) * step * w + x * step) * 4], 4);
         DiagBmp(path, out.data(), int(ow), int(oh), false);
+    }
+    // r49: the costume bake at FULL size (the bake_NN pictures are halved, which hides a one-pixel pattern): the share
+    // of drawn pixels that differ from both neighbours while those agree (left/right or up/down) - the green / magenta
+    // dots - in the GPU's result (what was read back) and in the game's memory after the write (what its CPU
+    // compressor reads). Both pictures at full size (bakefull_NN_gpu / _guest.bmp) for the first bakes with dots.
+    template <class At>
+    static double SpeckleShare(At at, uint32_t& drawn)
+    {
+        auto diff = [](uint32_t a, uint32_t b) {
+            int d = 0;
+            for (int k = 0; k < 24; k += 8) d += std::abs(int((a >> k) & 255) - int((b >> k) & 255));
+            return d;
+        };
+        uint32_t dots = 0;
+        drawn = 0;
+        for (int y = 1; y < 1023; ++y)
+            for (int x = 1; x < 1023; ++x)
+            {
+                const uint32_t c = at(x, y), l = at(x - 1, y), rr = at(x + 1, y), u = at(x, y - 1), dn = at(x, y + 1);
+                if (diff(c, l) + diff(c, rr) + diff(c, u) + diff(c, dn) == 0) continue;     // flat (the clear colour)
+                ++drawn;
+                if ((diff(c, l) > 60 && diff(c, rr) > 60 && diff(l, rr) < 30) || (diff(c, u) > 60 && diff(c, dn) > 60 && diff(u, dn) < 30)) ++dots;
+            }
+        return drawn ? 100.0 * dots / drawn : 0.0;
+    }
+    void BakeSpeckleCheck(uint32_t dest, bool swapRB, const std::vector<uint32_t>& px)
+    {
+        uint32_t drawnGpu = 0, drawnGuest = 0;
+        const double gpu = SpeckleShare([&](int x, int y) { return px[size_t(y) * 1024 + x] & 0xFFFFFFu; }, drawnGpu);
+        auto guestAt = [&](int x, int y) {
+            uint32_t v = GRead32(g_base, dest + GpuTiledOffset2D(uint32_t(x), uint32_t(y), 1024, 2) * 4);
+            if (!swapRB) v = (v & 0xFF00FF00u) | ((v >> 16) & 0xFFu) | ((v & 0xFFu) << 16);
+            return v & 0xFFFFFFu;
+        };
+        const double guest = SpeckleShare(guestAt, drawnGuest);
+        static int logged = 0, saved = 0;
+        const uint32_t bake = diagBakeCount_.load();
+        if (logged++ < 600)
+            std::fprintf(stderr, "[bake-trace] bake #%u %08X full size: one-pixel dots %.2f%% of %u drawn pixels in the GPU's result, %.2f%% of %u in the game's memory\n",
+                         bake, dest, gpu, drawnGpu, guest, drawnGuest);
+        if ((gpu > 0.5 || guest > 0.5) && saved < 6)
+        {
+            const int k = saved++;
+            std::vector<uint8_t> a(size_t(1024) * 1024 * 4), b(a.size());
+            for (int y = 0; y < 1024; ++y)
+                for (int x = 0; x < 1024; ++x)
+                {
+                    const uint32_t v = px[size_t(y) * 1024 + x], g = guestAt(x, y);
+                    uint8_t* o = &a[(size_t(y) * 1024 + x) * 4];
+                    o[0] = uint8_t(v >> 16); o[1] = uint8_t(v >> 8); o[2] = uint8_t(v); o[3] = 255;
+                    uint8_t* q = &b[(size_t(y) * 1024 + x) * 4];
+                    q[0] = uint8_t(g); q[1] = uint8_t(g >> 8); q[2] = uint8_t(g >> 16); q[3] = 255;
+                }
+            const std::string dir = DiagDir();
+            if (!dir.empty())
+                std::thread([dir, k, bake, a = std::move(a), b = std::move(b)] {
+                    char n1[96], n2[96];
+                    std::snprintf(n1, sizeof(n1), "/bakefull_%d_bake%u_gpu.bmp", k, bake);
+                    std::snprintf(n2, sizeof(n2), "/bakefull_%d_bake%u_guest.bmp", k, bake);
+                    DiagBmp(dir + n1, a.data(), 1024, 1024, false);
+                    DiagBmp(dir + n2, b.data(), 1024, 1024, false);
+                }).detach();
+        }
     }
     // UploadTexture: the base level as the GPU gets it.
     void CostumeSnapUpload(const Texture& t, DXGI_FORMAT format, UINT w, UINT h, UINT rowPitch, const std::vector<uint8_t>& data)

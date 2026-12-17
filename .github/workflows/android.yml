@@ -150,6 +150,10 @@ jobs:
           git clone -q --depth 1 -b n7.1 https://github.com/FFmpeg/FFmpeg.git "$D/FFmpeg"
           git clone -q --depth 1 --filter=blob:none --sparse -b wine-10.20 https://github.com/wine-mirror/wine.git "$D/wine"
           git -C "$D/wine" sparse-checkout set --no-cone /libs/vkd3d/
+          # r49: libadrenotools (custom Vulkan drivers), pinned
+          git clone -q https://github.com/bylaws/libadrenotools.git "$D/libadrenotools"
+          git -C "$D/libadrenotools" checkout -q 8fae8ce254dfc1344527e05301e43f37dea2df80
+          git -C "$D/libadrenotools" submodule update -q --init --recursive
           FB=$D/ffmpeg-android-build; mkdir -p "$FB"; cd "$FB"
           bash "$D/FFmpeg/configure" --enable-cross-compile --target-os=android --arch=aarch64 --cpu=armv8-a \
             --cc="$TC/aarch64-linux-android29-clang" --cxx="$TC/aarch64-linux-android29-clang++" \
@@ -165,7 +169,7 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DCMAKE_BUILD_TYPE=Release \
             -DFFMPEG_SRC="$D/FFmpeg" -DFFMPEG_BUILD="$D/ffmpeg-android-build" -DSDL2_SOURCE="$D/SDL2" \
-            -DDXVK_NATIVE_SOURCE="$D/dxvk-native" -DVKD3D_SOURCE="$D/wine/libs/vkd3d" \
+            -DDXVK_NATIVE_SOURCE="$D/dxvk-native" -DVKD3D_SOURCE="$D/wine/libs/vkd3d" -DADRENOTOOLS_SOURCE="$D/libadrenotools" \
             -DTTT2_D3D_LIBS="$DB/src/d3d11/libdxvk_d3d11.so;$DB/src/dxgi/libdxvk_dxgi.so" \
             > "$LOGS/cmake.log" 2>&1 || { tail -30 "$LOGS/cmake.log"; exit 1; }
           ninja -C "$B" SDL2 > "$LOGS/sdl2.log" 2>&1 || { grep -m30 'error' "$LOGS/sdl2.log"; exit 1; }
@@ -221,14 +225,37 @@ jobs:
           "$TC/llvm-strip" --strip-unneeded -o "$J/libSDL2.so" "$SDLSO"
           "$TC/llvm-strip" --strip-unneeded -o "$J/libdxvk_d3d11.so" "$DB/src/d3d11/libdxvk_d3d11.so"
           "$TC/llvm-strip" --strip-unneeded -o "$J/libdxvk_dxgi.so" "$DB/src/dxgi/libdxvk_dxgi.so"
+          # r49: libadrenotools' hooks (custom Vulkan drivers) - they must sit in the app's native library folder
+          for h in hook_impl main_hook file_redirect_hook gsl_alloc_hook; do
+            HS=$(find "$B/adrenotools" -name "lib$h.so" | sed -n 1p)
+            [ -n "$HS" ] || { echo "::error::lib$h.so was not built"; exit 1; }
+            "$TC/llvm-strip" --strip-unneeded -o "$J/lib$h.so" "$HS"
+          done
           for so in "$J"/*.so; do
             for n in $("$TC/llvm-readelf" -d "$so" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
-              case "$n" in libmain.so|libSDL2.so|libdxvk_d3d11.so|libdxvk_dxgi.so|libc.so|libm.so|libdl.so|liblog.so|libandroid.so|libaaudio.so|libvulkan.so|libGLESv1_CM.so|libGLESv2.so|libOpenSLES.so|libEGL.so) ;;
+              case "$n" in libmain.so|libSDL2.so|libdxvk_d3d11.so|libdxvk_dxgi.so|libhook_impl.so|libc.so|libm.so|libdl.so|liblog.so|libandroid.so|libaaudio.so|libvulkan.so|libGLESv1_CM.so|libGLESv2.so|libOpenSLES.so|libEGL.so) ;;
                 *) echo "::error::$(basename "$so") needs $n, which an Android phone does not have"; exit 1;;
               esac
             done
           done
           ls -la "$J"
+
+      - name: Launcher pictures from the private repository (optional, never in this public repo)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+          PRIVATE_REPO: ${{ secrets.PRIVATE_REPO }}
+        run: |
+          # r49: the home screen's background pictures are the owner's choice and stay private: release "ui" of the
+          # private repository (home_bg.jpg, home_bg2.jpg). Without it the APK keeps the picture it ships with.
+          mkdir -p /tmp/ui
+          if gh release download ui -R "$PRIVATE_REPO" -D /tmp/ui -p '*.jpg' > /dev/null 2>&1; then
+            for f in /tmp/ui/*.jpg; do
+              n=$(basename "$f" | tr 'A-Z' 'a-z')
+              case "$n" in home_bg.jpg|home_bg2.jpg) cp "$f" "port/android/app/app/src/main/res/drawable-nodpi/$n"; echo "launcher picture: $n";; esac
+            done
+          else
+            echo "no launcher pictures in the private repository - the built-in one is used"
+          fi
 
       - name: Gradle downloads (cached between builds)
         uses: actions/cache@v4

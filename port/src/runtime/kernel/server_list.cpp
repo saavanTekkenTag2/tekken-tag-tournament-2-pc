@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -202,8 +203,15 @@ void Write()
         f << out.str();
         if (!f) { std::fprintf(stderr, "[servers] could not write %s\n", temp.c_str()); return; }
     }
+#ifdef __ANDROID__
+    // r49: rename() (the path wrap maps both names) - the Win32 layer's MoveFileEx said "not found" here (v1.0.10 logs),
+    // so the list was never saved on phones
+    if (std::rename(temp.c_str(), path.c_str()) != 0)
+        std::fprintf(stderr, "[servers] could not replace %s (errno %d)\n", path.c_str(), errno);
+#else
     if (!MoveFileExA(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         std::fprintf(stderr, "[servers] could not replace %s (%lu)\n", path.c_str(), GetLastError());
+#endif
 }
 
 // ---- live answers

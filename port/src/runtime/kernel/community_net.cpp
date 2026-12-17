@@ -464,6 +464,10 @@ struct Client::Impl
             const int64_t now = NowUs();
             if (now >= nextKeepAlive && connected)
             {
+                // r49: the round trip to the server, in the log every 30 s (online lag reports)
+                static thread_local int pings = 0;
+                if (rttMs.load() >= 0 && (pings++ % 6) == 0)
+                    std::fprintf(stderr, "[community] round trip to the server: %d ms\n", rttMs.load());
                 nextKeepAlive = now + 5'000'000;     // the server drops a connection quiet for 30 s
                 Writer w;
                 w.U64(1);

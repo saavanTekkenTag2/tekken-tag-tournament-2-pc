@@ -24,6 +24,11 @@ public class ControlsEditorActivity extends Activity {
     private SeekBar size, opacity;
     private boolean updating;
     private float d;
+    // r49: the panel used to sit on the left edge over the stick / D-pad, so it could not be picked or moved. Now it
+    // opens on the side away from the picked control (and closes with the EDIT pill, top left).
+    private ScrollView scroll;
+    private TextView pill;
+    private boolean panelOpen;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -84,13 +89,19 @@ public class ControlsEditorActivity extends Activity {
         panel.addView(button("RESET ALL", Color.argb(200, 70, 66, 96), v -> { pad.resetLayout(); showPicked(pad.selected); refreshToggles(); }), rowLp());
         panel.addView(button("DONE", Color.rgb(214, 24, 60), v -> { pad.saveLayout(); finish(); }), rowLp());
 
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         scroll.addView(panel);
-        FrameLayout.LayoutParams pp = new FrameLayout.LayoutParams(px(200), -2, Gravity.START | Gravity.CENTER_VERTICAL);
-        pp.leftMargin = px(16);
+        FrameLayout.LayoutParams pp = new FrameLayout.LayoutParams(px(200), -2, Gravity.END | Gravity.CENTER_VERTICAL);
+        pp.leftMargin = pp.rightMargin = px(16);
         root.addView(scroll, pp);
+        scroll.setVisibility(View.GONE);                 // opens when a control is picked (or with the pill)
 
-        pad.selectionListener = this::showPicked;
+        pill = button("EDIT \u25B8", Color.argb(220, 214, 24, 60), v -> setPanel(!panelOpen));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        lp.leftMargin = px(14); lp.topMargin = px(12);
+        root.addView(pill, lp);
+
+        pad.selectionListener = i -> { showPicked(i); setPanel(true); };
         size.setOnSeekBarChangeListener(new Seek() { @Override public void onProgressChanged(SeekBar s, int v, boolean user) {
             if (updating) return; pad.es[pad.selected] = 0.5f + v / 100f; pad.relayout(); } });
         opacity.setOnSeekBarChangeListener(new Seek() { @Override public void onProgressChanged(SeekBar s, int v, boolean user) {
@@ -103,6 +114,23 @@ public class ControlsEditorActivity extends Activity {
     }
 
     private int px(float v) { return Math.round(v * d); }
+
+    /** Opens the panel on the half of the screen away from the picked control, or closes it. */
+    private void setPanel(boolean open) {
+        panelOpen = open;
+        pill.setText(open ? "CLOSE \u25C2" : "EDIT \u25B8");
+        if (!open) {
+            scroll.animate().alpha(0f).setDuration(140).withEndAction(() -> { if (!panelOpen) scroll.setVisibility(View.GONE); }).start();
+            return;
+        }
+        int w = pad.getWidth();
+        boolean controlOnLeft = w > 0 && pad.cx[pad.selected] < w / 2f;
+        FrameLayout.LayoutParams pp = (FrameLayout.LayoutParams) scroll.getLayoutParams();
+        int gravity = (controlOnLeft ? Gravity.END : Gravity.START) | Gravity.CENTER_VERTICAL;
+        if (pp.gravity != gravity) { pp.gravity = gravity; scroll.setLayoutParams(pp); }
+        if (scroll.getVisibility() != View.VISIBLE) { scroll.setAlpha(0f); scroll.setVisibility(View.VISIBLE); }
+        scroll.animate().alpha(1f).setDuration(160).start();
+    }
 
     private LinearLayout.LayoutParams rowLp() {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);

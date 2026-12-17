@@ -111,6 +111,21 @@ target_link_libraries(main PRIVATE tekken_ppc ttt2_ffmpeg ttt2_setup_core ttt2_w
 # #pragma comment(lib, "ws2_32.lib") & co. become ELF dependent-library records: ignore them.
 target_link_options(main PRIVATE -Wl,--gc-sections -Wl,--no-undefined -Wl,--no-dependent-libraries -Wl,-z,max-page-size=16384 "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libmain.map")
 set_property(TARGET main APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libmain.map")
+# r49: custom Vulkan drivers (Turnip and others) for the native renderer through libadrenotools (BSD-2-Clause,
+# github.com/bylaws/libadrenotools): ADRENOTOOLS_SOURCE = its checkout (CI). Its hook libraries go into the APK
+# next to libmain.so (the workflow's jniLibs step); vk/ttt2vk.cpp loads the driver the launcher names.
+if(ADRENOTOOLS_SOURCE)
+    if(NOT CMAKE_ANDROID_ARCH_ABI)
+        set(CMAKE_ANDROID_ARCH_ABI "${ANDROID_ABI}")
+    endif()
+    add_subdirectory("${ADRENOTOOLS_SOURCE}" adrenotools EXCLUDE_FROM_ALL)
+    foreach(hook hook_impl main_hook file_redirect_hook gsl_alloc_hook)
+        target_link_options(${hook} PRIVATE -Wl,-z,max-page-size=16384)
+    endforeach()
+    target_link_libraries(main PRIVATE adrenotools)
+    target_compile_definitions(main PRIVATE TTT2_ADRENOTOOLS=1)
+    add_dependencies(main hook_impl main_hook file_redirect_hook gsl_alloc_hook)
+endif()
 # C library calls with Windows paths ("C:\\game\\tekken.img" from std::ifstream, fopen, std::filesystem) are mapped
 # like CreateFile's: runtime/path_wrap.cpp.
 foreach(fn fopen freopen open __open_2 stat lstat access mkdir opendir remove unlink rmdir rename truncate statvfs realpath)

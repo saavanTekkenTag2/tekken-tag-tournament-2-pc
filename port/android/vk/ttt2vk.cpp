@@ -16,7 +16,11 @@
 #include "ttt2vk_stubs.h"
 
 #include <dxgi1_2.h>
-#include <vulkan/vulkan.h>
+#include "ttt2vk_dispatch.h"   // r49: vk* through pointers (the phone's driver or an imported one)
+#include <dlfcn.h>
+#ifdef TTT2_ADRENOTOOLS
+#include <adrenotools/driver.h>
+#endif
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #include <SDL_syswm.h>
@@ -2420,28 +2424,59 @@ struct Context : Com<Stub_ID3D11DeviceContext1<ID3D11DeviceContext1>>
 
 static void ForgetTargetView(Device* d, VkImageView v) { if (d->context && v) d->context->ForgetTarget(v); }
 
+// ================================================================ r49: the Vulkan driver
+// TTT2_VK_DRIVER_DIR / TTT2_VK_DRIVER_LIB (the launcher's GPU DRIVER: an imported driver's folder in the app's own
+// storage and its library) load that driver through libadrenotools (its hooks in TTT2_NATIVE_LIB_DIR, the APK's
+// native library folder); otherwise, or when that fails, the phone's own libvulkan.so.
+static void* g_vkLib = nullptr;
+static std::string g_vkDriverName = "the phone's driver";
+static bool VkLoadLibrary()
+{
+    if (g_vkLib) return true;
+#ifdef TTT2_ADRENOTOOLS
+    const char* dir = std::getenv("TTT2_VK_DRIVER_DIR");
+    const char* lib = std::getenv("TTT2_VK_DRIVER_LIB");
+    const char* hooks = std::getenv("TTT2_NATIVE_LIB_DIR");
+    if (dir && *dir && lib && *lib && hooks && *hooks)
+    {
+        std::string d = dir, h = hooks;
+        if (d.back() != '/') d += '/';
+        if (h.back() != '/') h += '/';
+        const std::string tmp = d + "tmp/";
+        mkdir(tmp.c_str(), 0700);
+        g_vkLib = adrenotools_open_libvulkan(RTLD_NOW | RTLD_LOCAL, ADRENOTOOLS_DRIVER_CUSTOM, tmp.c_str(), h.c_str(), d.c_str(), lib,
+                                             nullptr, nullptr);
+        if (g_vkLib) g_vkDriverName = std::string("custom driver ") + lib + " (" + d + ")";
+        else Log("the custom driver %s in %s did not load (%s) - the phone's driver instead", lib, d.c_str(), dlerror());
+    }
+#endif
+    if (!g_vkLib) g_vkLib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    if (!g_vkLib) { Log("libvulkan.so did not load (%s)", dlerror()); return false; }
+    p_vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(g_vkLib, "vkGetInstanceProcAddr"));
+    if (!p_vkGetInstanceProcAddr) { Log("the Vulkan driver has no vkGetInstanceProcAddr"); return false; }
+#define TTT2_VK_LOAD_GLOBAL(f) p_##f = reinterpret_cast<PFN_##f>(p_vkGetInstanceProcAddr(nullptr, #f));
+    TTT2_VK_GLOBAL_FUNCS(TTT2_VK_LOAD_GLOBAL)
+#undef TTT2_VK_LOAD_GLOBAL
+    if (!p_vkCreateInstance) { Log("the Vulkan driver has no vkCreateInstance"); return false; }
+    Log("Vulkan: %s", g_vkDriverName.c_str());
+    return true;
+}
+static void VkLoadInstance(VkInstance inst)
+{
+#define TTT2_VK_LOAD(f) p_##f = reinterpret_cast<PFN_##f>(p_vkGetInstanceProcAddr(inst, #f));
+    TTT2_VK_FUNCS(TTT2_VK_LOAD)
+#undef TTT2_VK_LOAD
+}
+
 // ================================================================ device: init and creation
 bool Device::Init()
 {
     heap.core = &core;
     if (SDL_WasInit(SDL_INIT_VIDEO) == 0) SDL_InitSubSystem(SDL_INIT_VIDEO);
-    if (SDL_Vulkan_LoadLibrary(nullptr) != 0 && std::strstr(SDL_GetError(), "already") == nullptr)
-        Log("SDL_Vulkan_LoadLibrary: %s (continuing with the linked loader)", SDL_GetError());
-    // Instance: the surface extensions SDL needs for the game's window.
-    unsigned extCount = 0;
-    std::vector<const char*> exts;
-    if (SDL_Vulkan_GetInstanceExtensions(nullptr, &extCount, nullptr) && extCount)
-    {
-        exts.resize(extCount);
-        SDL_Vulkan_GetInstanceExtensions(nullptr, &extCount, exts.data());
-    }
-    else
-    {
-        exts.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
-#ifdef __ANDROID__
-        exts.push_back("VK_KHR_android_surface");
-#endif
-    }
+    // r49: the driver is loaded here (the phone's or the imported one), not by SDL
+    if (!VkLoadLibrary()) return false;
+    // Instance: the surface extensions for the game's window.
+    std::vector<const char*> exts{ VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME };
     uint32_t apiVersion = VK_API_VERSION_1_0;
     {
         auto enumVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
@@ -2457,6 +2492,7 @@ bool Device::Init()
     ici.ppEnabledExtensionNames = exts.data();
     VkResult r = vkCreateInstance(&ici, nullptr, &core.inst);
     if (r != VK_SUCCESS) { Log("vkCreateInstance failed (%d)", int(r)); return false; }
+    VkLoadInstance(core.inst);                                       // r49
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(core.inst, &n, nullptr);
     if (!n) { Log("no Vulkan device"); return false; }
@@ -3635,17 +3671,20 @@ struct SwapChain : Com<Stub_IDXGISwapChain1<IDXGISwapChain1>>
         if (!surface)
         {
             bool haveWindow = window != nullptr;
-#if defined(__ANDROID__) && defined(SDL_VIDEO_DRIVER_ANDROID)
             // r25: the game's window has no ANativeWindow while the app is in the background; a surface made then
             // crashed inside the Vulkan loader (r24 crash.txt: SIGSEGV at 0x98 in libvulkan.so after SURFACE_LOST).
+            // r49: the surface is made here on that ANativeWindow (vkCreateAndroidSurfaceKHR of the loaded driver).
+            ANativeWindow* nativeWindow = nullptr;
             if (haveWindow)
             {
                 SDL_SysWMinfo wm;
                 SDL_VERSION(&wm.version);
-                haveWindow = SDL_GetWindowWMInfo(window, &wm) && wm.info.android.window != nullptr;
+                if (SDL_GetWindowWMInfo(window, &wm)) nativeWindow = wm.info.android.window;
+                haveWindow = nativeWindow != nullptr;
             }
-#endif
-            if (!haveWindow || SDL_Vulkan_CreateSurface(window, c.inst, &surface) != SDL_TRUE)
+            VkAndroidSurfaceCreateInfoKHR sci{ VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR };
+            sci.window = nativeWindow;
+            if (!haveWindow || !vkCreateAndroidSurfaceKHR || vkCreateAndroidSurfaceKHR(c.inst, &sci, nullptr, &surface) != VK_SUCCESS)
             {
                 surface = VK_NULL_HANDLE;
                 if (!warnedNoWindow) { Log("no window surface for now (%s) - presents skipped", SDL_GetError()); warnedNoWindow = true; }

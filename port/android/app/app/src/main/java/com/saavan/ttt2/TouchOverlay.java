@@ -43,7 +43,7 @@ public class TouchOverlay extends View {
     boolean snap = true;             // editor: snap to the grid
     int grid = 16;                   // editor: grid step in dp
 
-    private final float[] cx = new float[COUNT], cy = new float[COUNT], rad = new float[COUNT];
+    final float[] cx = new float[COUNT], cy = new float[COUNT], rad = new float[COUNT];   // r49: the editor reads cx
     private final RectF[] box = new RectF[COUNT];
     private final float[] press = new float[COUNT];
     private final float[] defX = new float[COUNT], defY = new float[COUNT];

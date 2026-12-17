@@ -14,7 +14,7 @@ new_sqlite_classes = ["Hub"]
 [vars]
 NAME = "CATONIX Online"
 REGION = "asia"
-MOTD = "Welcome to TEKKEN TAG TOURNAMENT 2 online!"
+MOTD = "Welcome to TEKKEN TAG TOURNAMENT 2 online!\nAndroid port and server by CATONIX - YouTube: CATONIX"
 PROTOCOLS = "ttt2-port-13-rollback"
 MAX_PLAYERS = "500"
 # PC players' Steam IDs are not checked here (no Steam Web API key): keep false until PC cross-play is ready.

@@ -375,6 +375,17 @@ final class Settings {
         if (p.getBoolean("costume_test", false))
             for (String kv : new String[] { "TTT2_TEX_MEMO=0", "TTT2_TEX_MEMO2=0", "TTT2_INDEX_CACHE=0",
                                             "TTT2_VDATA_CACHE=0", "TTT2_LAZY_READBACK=0" }) { a.add("--set"); a.add(kv); }
+        // r49: the GPU driver chosen in OPTIONS > TOOLS > GPU DRIVER (an imported custom driver; none = the phone's own)
+        final String drv = p.getString("vk_driver", "");
+        if (!drv.isEmpty()) {
+            java.io.File dir = new java.io.File(c.getFilesDir(), "drivers/" + drv);
+            String lib = driverLibrary(dir);
+            if (lib != null) {
+                a.add("--set"); a.add("TTT2_VK_DRIVER_DIR=" + dir.getAbsolutePath());
+                a.add("--set"); a.add("TTT2_VK_DRIVER_LIB=" + lib);
+                a.add("--set"); a.add("TTT2_NATIVE_LIB_DIR=" + c.getApplicationInfo().nativeLibraryDir);
+            }
+        }
         if (!devUnlocked(c)) return a;      // custom variables only with the developer unlock
         for (String line : p.getString("env_custom", "").split("\n")) {
             String t = line.trim();
@@ -383,6 +394,21 @@ final class Settings {
             a.add("--set"); a.add(t);
         }
         return a;
+    }
+
+    /** r49: an imported driver's library: meta.json's libraryName (the AdrenoTools driver packages), else its only .so. */
+    static String driverLibrary(java.io.File dir) {
+        java.io.File meta = new java.io.File(dir, "meta.json");
+        if (meta.isFile()) {
+            try {
+                String json = new String(java.nio.file.Files.readAllBytes(meta.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                String lib = new org.json.JSONObject(json).optString("libraryName", "");
+                if (!lib.isEmpty() && new java.io.File(dir, lib).isFile()) return lib;
+            } catch (Exception ignored) {}
+        }
+        java.io.File[] files = dir.listFiles();
+        if (files != null) for (java.io.File f : files) if (f.getName().endsWith(".so")) return f.getName();
+        return null;
     }
 
     /** Back to the defaults: settings.ini's known keys, every ENV switch and PREF (custom variables kept). */
