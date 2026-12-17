@@ -79,6 +79,7 @@ public class LauncherActivity extends Activity {
     private final List<View> streaks = new ArrayList<>();
     private final List<Animator> loops = new ArrayList<>();
     private View home, current;
+    private ImageView bg2;                          // r50: the second launcher picture (crossfades with the first)
     private TextView status, cornerVersion, cornerArrow;
     private View playBadge;
     private ProgressBar progress;
@@ -294,6 +295,16 @@ public class LauncherActivity extends Activity {
         bg.setScaleType(ImageView.ScaleType.MATRIX);
         bg.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitBackground());
         root.addView(bg, flp(-1, -1, Gravity.FILL));
+        // r50: the second picture (home_bg2, from the private repository's "ui" release at build time) if the APK has it
+        final int second = getResources().getIdentifier("home_bg2", "drawable", getPackageName());
+        if (second != 0) {
+            bg2 = new ImageView(this);
+            bg2.setImageResource(second);
+            bg2.setScaleType(ImageView.ScaleType.MATRIX);
+            bg2.setAlpha(0f);
+            bg2.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitImage(bg2));
+            root.addView(bg2, flp(-1, -1, Gravity.FILL));
+        }
 
         // Static scrims (no live blur): darker left half for the menu, darker bottom edge for the footer.
         View left = new View(this);
@@ -360,7 +371,9 @@ public class LauncherActivity extends Activity {
 
     private static final float BG_ZOOM = 1.035f;
 
-    private void fitBackground() {
+    private void fitBackground() { fitImage(bg); }
+
+    private void fitImage(ImageView bg) {
         android.graphics.drawable.Drawable d = bg.getDrawable();
         int vw = bg.getWidth(), vh = bg.getHeight();
         if (d == null || vw == 0 || vh == 0) return;
@@ -377,134 +390,292 @@ public class LauncherActivity extends Activity {
     private static int withAlpha(int c, int a) { return Color.argb(a, Color.red(c), Color.green(c), Color.blue(c)); }
 
     /**
-     * r32 home redesign. The art's logo has the top-left of the screen to itself; everything else is one compact block
-     * at the bottom left that never reaches up into it: a large PLAY plate, the two install choices side by side, three
-     * small plates (OPTIONS / UPDATES / CREDITS) and the status line. Sizes follow the screen's height, so nothing is
-     * clipped on short phones and the subtitles stay on one line. The author's card sits at the bottom right.
+     * r50 HOME (after the WWE 2K16 1.3.0 launcher, in the game's own colours): the art across the whole screen (the two
+     * launcher pictures crossfading), a glass top bar (the game's name, OPTIONS / UPDATES / CREDITS, the version), the
+     * main block at the bottom left (a headline, one big PLAY with a breathing red glow, SELECT GAME / TITLE UPDATE and
+     * the status) and, at the bottom right, the CATONIX card over three live tiles: ONLINE (players on CATONIX Online
+     * right now), GPU (the GPU and the driver in use) and CONTROLS (the touch layout editor).
      */
+    private TextView onlineValue, onlineDetail, gpuValue, gpuDetail, headline;
+    private View playGlow;
+
     private View buildHome() {
         FrameLayout f = new FrameLayout(this);
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         final float hdp = Math.min(dm.heightPixels, dm.widthPixels) / dm.density;
-        // The block's natural height is about 214 dp; it may use the lower 60% of the screen.
-        // r34: grows on tablets too (up to 1.25x), shrinks on short phones.
-        final float k = Math.max(0.72f, Math.min(1.25f, hdp * 0.60f / 232f));
-        final int panelW = Math.round(352 * Math.max(1f, k));
+        final float wdp = Math.max(dm.heightPixels, dm.widthPixels) / dm.density;
+        final float k = Math.max(0.72f, Math.min(1.25f, hdp * 0.60f / 250f));
+        final int panelW = Math.round(340 * Math.max(1f, k));
 
+        // ---- top bar: the game's name on the left, the pages and the version on the right
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(24), dp(12), dp(18), dp(18));
+        top.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[] { Color.argb(215, 5, 4, 9), Color.argb(120, 5, 4, 9), Color.argb(0, 5, 4, 9) }));
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.VERTICAL);
+        TextView game = text("TEKKEN TAG TOURNAMENT 2", 17 * k, Color.WHITE, bold);
+        game.setLetterSpacing(0.10f);
+        game.setShadowLayer(dp(10), 0, 0, Color.argb(160, 226, 22, 34));
+        brand.addView(game);
+        LinearLayout tagRow = new LinearLayout(this);
+        tagRow.setOrientation(LinearLayout.HORIZONTAL);
+        tagRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView chip = text("ANDROID", 8.5f, Color.WHITE, bold);
+        chip.setLetterSpacing(0.25f);
+        chip.setPadding(dp(7), dp(2), dp(7), dp(2));
+        GradientDrawable chipBg = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] { RED, Color.rgb(150, 30, 200) });
+        chipBg.setCornerRadius(dp(4));
+        chip.setBackground(chipBg);
+        tagRow.addView(chip);
+        TextView by = text("NATIVE PORT  \u2022  BY CATONIX", 9f, Color.argb(215, 230, 232, 240), semi);
+        by.setLetterSpacing(0.22f);
+        by.setPadding(dp(8), 0, 0, 0);
+        tagRow.addView(by);
+        brand.addView(tagRow, llp(-2, -2, 4));
+        top.addView(brand, new LinearLayout.LayoutParams(0, -2, 1f));
+        MenuItem options = new MenuItem("OPTIONS", () -> showPage(buildOptions()), 12.5f, true);
+        MenuItem updates = new MenuItem("UPDATES", () -> VolvisionUpdateChannel.open(this, VolvisionUpdateChannel.STORE_URL), 12.5f, true);
+        MenuItem credits = new MenuItem("CREDITS", () -> showPage(buildCredits()), 12.5f, true);
+        for (MenuItem m : new MenuItem[] { options, updates, credits }) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(104), dp(36));
+            lp.leftMargin = dp(6);
+            top.addView(m, lp);
+        }
+        cornerVersion = text(version(), 9.5f, STEEL, semi);
+        cornerVersion.setPadding(dp(12), 0, 0, 0);
+        top.addView(cornerVersion);
+        f.addView(top, flp(-1, -2, Gravity.TOP));
+
+        // ---- main block, bottom left
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-
-        // r34: a small "MAIN MENU" header with a red rule above the block.
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         View rule = new View(this);
-        rule.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] { RED, Color.argb(0, 226, 22, 34) }));
-        head.addView(rule, new LinearLayout.LayoutParams(dp(28), dp(2)));
-        TextView headText = text("MAIN MENU", 9.5f * k, Color.argb(220, 255, 255, 255), semi);
-        headText.setLetterSpacing(0.35f);
-        headText.setPadding(dp(8), 0, 0, 0);
-        head.addView(headText);
-        panel.addView(head, llp(-2, -2, 0));
+        rule.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] { RED, Color.rgb(150, 30, 200), Color.argb(0, 70, 160, 255) }));
+        head.addView(rule, new LinearLayout.LayoutParams(dp(34), dp(2)));
+        TextView kicker = text("TAG TEAM BATTLE", 9.5f * k, Color.argb(225, 255, 190, 190), semi);
+        kicker.setLetterSpacing(0.36f);
+        kicker.setPadding(dp(8), 0, 0, 0);
+        head.addView(kicker);
+        panel.addView(head);
+        headline = text("READY TO FIGHT", 30 * k, Color.WHITE, bold);
+        headline.setLetterSpacing(0.07f);
+        headline.setShadowLayer(dp(16), 0, 0, Color.argb(210, 226, 22, 34));
+        panel.addView(headline, llp(-2, -2, 2));
 
-        playItem = new MenuItem("\u25B6  PLAY", this::play, 25 * k, false);
+        playItem = new MenuItem("\u25B6  PLAY", this::play, 26 * k, false);
         isoItem = new MenuItem("SELECT GAME", this::chooseGameSource, 15 * k, false);
         tuItem = new MenuItem("TITLE UPDATE", () -> pick(PICK_TU), 15 * k, false);
-        MenuItem options = new MenuItem("OPTIONS", () -> showPage(buildOptions()), 13.5f * k, true);
-        // r34: UPDATES opens the game's page on volvisionmods.com (downloads and what's new).
-        MenuItem updates = new MenuItem("UPDATES", () -> VolvisionUpdateChannel.open(this, VolvisionUpdateChannel.STORE_URL), 13.5f * k, true);
-        MenuItem credits = new MenuItem("CREDITS", () -> showPage(buildCredits()), 13.5f * k, true);
-        menuItems.clear();
-        menuItems.add(playItem); menuItems.add(isoItem); menuItems.add(tuItem); menuItems.add(options); menuItems.add(updates); menuItems.add(credits);
-        playItem.title.setLetterSpacing(0.14f);
-        // r35: a soft light sweeping across PLAY.
+        playItem.title.setLetterSpacing(0.16f);
+        FrameLayout playWrap = new FrameLayout(this);
+        playWrap.setClipChildren(false);
+        playGlow = new View(this);
+        GradientDrawable glow = new GradientDrawable();
+        glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+        glow.setColors(new int[] { Color.argb(150, 255, 40, 60), Color.argb(70, 160, 20, 200), Color.argb(0, 0, 0, 0) });
+        glow.setGradientRadius(dp(panelW * 0.62f));
+        playGlow.setBackground(glow);
+        playWrap.addView(playGlow, flp(-1, -1, Gravity.FILL));
         if (!noAnim()) {
             View shine = new View(this);
             shine.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[] { Color.argb(0, 255, 255, 255), Color.argb(70, 255, 255, 255), Color.argb(0, 255, 255, 255) }));
+                new int[] { Color.argb(0, 255, 255, 255), Color.argb(80, 255, 255, 255), Color.argb(0, 255, 255, 255) }));
             shine.setRotation(18f);
             playItem.addView(shine, new FrameLayout.LayoutParams(dp(46), -1));
             ObjectAnimator sweep = ObjectAnimator.ofFloat(shine, View.TRANSLATION_X, -dp(90), dp(panelW + 90));
-            sweep.setDuration(3600);
+            sweep.setDuration(3400);
             sweep.setStartDelay(1200);
             sweep.setRepeatCount(ObjectAnimator.INFINITE);
             sweep.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
             sweep.start();
         }
-
-        panel.addView(playItem, llp(dp(panelW), dp(56 * k), Math.round(6 * k)));
+        playWrap.addView(playItem, flp(-1, -1, Gravity.FILL));
+        panel.addView(playWrap, llp(dp(panelW), dp(60 * k), Math.round(10 * k)));
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         row1.addView(isoItem, weighted(dp(50 * k), 0));
         row1.addView(tuItem, weighted(dp(50 * k), 8));
         panel.addView(row1, llp(dp(panelW), dp(50 * k), Math.round(8 * k)));
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.addView(options, weighted(dp(38 * k), 0));
-        row2.addView(updates, weighted(dp(38 * k), 8));
-        row2.addView(credits, weighted(dp(38 * k), 8));
-        panel.addView(row2, llp(dp(panelW), dp(38 * k), Math.round(8 * k)));
-
         status = text("", 10.5f, STEEL, regular);
         status.setMaxLines(2);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         status.setPadding(dp(4), 0, 0, 0);
-        panel.addView(status, llp(dp(panelW), -2, Math.round(9 * k)));
+        panel.addView(status, llp(dp(panelW), -2, Math.round(8 * k)));
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
         progress.setVisibility(View.GONE);
         panel.addView(progress, llp(dp(panelW), dp(4), 4));
-
         FrameLayout.LayoutParams mp = flp(-2, -2, Gravity.START | Gravity.BOTTOM);
         mp.leftMargin = dp(24);
         mp.bottomMargin = dp(14);
         f.addView(panel, mp);
 
-        // The author's card: a rounded glass pill - play badge, PORTED BY / CATONIX, an arrow; the version under it.
-        LinearLayout corner = new LinearLayout(this);
-        corner.setOrientation(LinearLayout.VERTICAL);
-        corner.setGravity(Gravity.END);
+        // ---- right column: the CATONIX card over the live tiles
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setGravity(Gravity.END);
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable pg = new GradientDrawable();
+        GradientDrawable pg = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] { Color.argb(200, 30, 8, 14), Color.argb(190, 12, 10, 20) });
         pg.setCornerRadius(dp(26));
-        pg.setColor(Color.argb(190, 10, 9, 16));
-        pg.setStroke(dp(1), Color.argb(150, 226, 22, 34));
+        pg.setStroke(dp(1), Color.argb(160, 226, 22, 34));
         pill.setBackground(pg);
         pill.setPadding(dp(8), dp(6), dp(14), dp(6));
         playBadge = new PlayBadge();
-        pill.addView(playBadge, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        pill.addView(playBadge, new LinearLayout.LayoutParams(dp(32), dp(32)));
         LinearLayout names = new LinearLayout(this);
         names.setOrientation(LinearLayout.VERTICAL);
         names.setPadding(dp(9), 0, dp(4), 0);
-        TextView by = text("PORTED BY", 8.5f, STEEL, semi);
-        by.setLetterSpacing(0.28f);
-        names.addView(by);
-        TextView name = text(Credits.PORT_BY, 17, Color.WHITE, bold);
+        TextView portBy = text("PORTED BY", 8f, STEEL, semi);
+        portBy.setLetterSpacing(0.28f);
+        names.addView(portBy);
+        TextView name = text(Credits.PORT_BY, 16, Color.WHITE, bold);
         name.setLetterSpacing(0.10f);
         names.addView(name);
-        TextView yt = text("YOUTUBE", 8f, Color.rgb(255, 90, 90), semi);
+        TextView yt = text("YOUTUBE", 7.5f, Color.rgb(255, 90, 90), semi);
         yt.setLetterSpacing(0.3f);
         names.addView(yt);
         pill.addView(names);
-        cornerArrow = text("\u203A", 24, Color.WHITE, bold);
+        cornerArrow = text("\u203A", 22, Color.WHITE, bold);
         cornerArrow.setPadding(dp(2), 0, 0, dp(3));
         pill.addView(cornerArrow);
-        corner.addView(pill);
-        cornerVersion = text(version(), 9.5f, STEEL, regular);
-        cornerVersion.setPadding(0, dp(5), dp(12), 0);
-        corner.addView(cornerVersion);
         pill.setFocusable(true);
         pill.setClickable(true);
         pill.setOnClickListener(v -> open(Credits.BUTTONS[0][1]));
         tapFeedback(pill);
-        FrameLayout.LayoutParams cp = flp(-2, -2, Gravity.END | Gravity.BOTTOM);
-        cp.rightMargin = dp(22);
-        cp.bottomMargin = dp(14);
-        f.addView(corner, cp);
-        f.setTag(corner);
+        right.addView(pill);
+
+        // Three tiles when they fit next to the main block, two on narrow phones.
+        final float avail = wdp - panelW - 24 - 22 - 24;
+        final int tilesShown = avail >= 3 * 104 + 16 ? 3 : 2;
+        final int tileW = Math.round(Math.max(104, Math.min(150, (avail - (tilesShown - 1) * 8) / tilesShown)));
+        LinearLayout tiles = new LinearLayout(this);
+        tiles.setOrientation(LinearLayout.HORIZONTAL);
+        View online = tile("ONLINE", "CHECKING...", "CATONIX ONLINE", Color.rgb(60, 220, 120), v -> showOnlineInfo());
+        onlineValue = ((TextView[]) online.getTag())[0];
+        onlineDetail = ((TextView[]) online.getTag())[1];
+        tiles.addView(online, new LinearLayout.LayoutParams(dp(tileW), -2));
+        View gpu = tile("GPU", gpuName(), driverName(), Color.rgb(70, 160, 255), v -> {
+            if (GpuInfo.isMali(this))
+                new AlertDialog.Builder(this).setTitle(gpuName())
+                    .setMessage("Custom GPU drivers are for Adreno GPUs only. On Mali the game uses the phone's own driver, "
+                        + "with lighter settings (540p at most). For more speed: OPTIONS > DISPLAY > Resolution 360p, Shadows OFF.")
+                    .setPositiveButton("OK", null).show();
+            else chooseDriver(null);
+        });
+        gpuValue = ((TextView[]) gpu.getTag())[0];
+        gpuDetail = ((TextView[]) gpu.getTag())[1];
+        LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(dp(tileW), -2);
+        gp.leftMargin = dp(8);
+        tiles.addView(gpu, gp);
+        if (tilesShown == 3) {
+            View controls = tile("CONTROLS", "TOUCH", "EDIT THE LAYOUT", Color.rgb(190, 90, 255),
+                v -> startActivity(new Intent(this, ControlsEditorActivity.class)));
+            LinearLayout.LayoutParams cp2 = new LinearLayout.LayoutParams(dp(tileW), -2);
+            cp2.leftMargin = dp(8);
+            tiles.addView(controls, cp2);
+        }
+        right.addView(tiles, llp(-2, -2, 10));
+        FrameLayout.LayoutParams rp = flp(-2, -2, Gravity.END | Gravity.BOTTOM);
+        rp.rightMargin = dp(22);
+        rp.bottomMargin = dp(14);
+        f.addView(right, rp);
+        f.setTag(right);
+
+        menuItems.clear();
+        menuItems.add(playItem); menuItems.add(isoItem); menuItems.add(tuItem);
+        menuItems.add(options); menuItems.add(updates); menuItems.add(credits);
         return f;
+    }
+
+    /** A glass tile: a coloured top edge, a caption, a value and a detail line (its tag: { value, detail }). */
+    private View tile(String caption, String value, String detail, int accent, View.OnClickListener click) {
+        LinearLayout t = new LinearLayout(this);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.setPadding(dp(13), dp(10), dp(12), dp(11));
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[] { Color.argb(185, 24, 20, 36), Color.argb(170, 9, 8, 15) });
+        g.setCornerRadius(dp(14));
+        g.setStroke(dp(1), Color.argb(70, 255, 255, 255));
+        t.setBackground(g);
+        View edge = new View(this);
+        GradientDrawable eg = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] { accent, withAlpha(accent, 0) });
+        eg.setCornerRadius(dp(2));
+        edge.setBackground(eg);
+        t.addView(edge, new LinearLayout.LayoutParams(dp(42), dp(3)));
+        TextView c = text(caption, 8.5f, withAlpha(accent, 255), semi);
+        c.setLetterSpacing(0.3f);
+        t.addView(c, llp(-2, -2, 7));
+        TextView v = text(value, 15, Color.WHITE, bold);
+        v.setSingleLine(true);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.addView(v, llp(-1, -2, 4));
+        TextView d = text(detail, 9.5f, STEEL, regular);
+        d.setSingleLine(true);
+        d.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.addView(d, llp(-1, -2, 3));
+        t.setTag(new TextView[] { v, d });
+        t.setFocusable(true);
+        t.setClickable(true);
+        t.setOnClickListener(click);
+        tapFeedback(t);
+        return t;
+    }
+
+    private String gpuName() {
+        String r = GpuInfo.renderer(this).replace("(TM)", "").replace("  ", " ").trim();
+        return r.isEmpty() ? "YOUR GPU" : r.toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private String driverName() {
+        String d = prefs.getString("vk_driver", "");
+        return d.isEmpty() ? "PHONE'S OWN DRIVER" : "DRIVER: " + d.toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private void refreshTiles() {
+        if (gpuDetail != null) gpuDetail.setText(driverName());
+        if (gpuValue != null) gpuValue.setText(gpuName());
+    }
+
+    /** Players on CATONIX Online now (the server's public /info). */
+    private void fetchOnline() {
+        if (onlineValue == null) return;
+        new Thread(() -> {
+            String value = "OFFLINE", detail = "CATONIX ONLINE";
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                    "https://ttt2-online.indurkarsavanru.workers.dev/info").openConnection();
+                c.setConnectTimeout(4000);
+                c.setReadTimeout(4000);
+                try (java.io.InputStream in = c.getInputStream()) {
+                    java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) > 0 && b.size() < 65536) b.write(buf, 0, n);
+                    org.json.JSONObject j = new org.json.JSONObject(b.toString("UTF-8"));
+                    int players = j.optInt("players", 0), rooms = j.optInt("sessions", 0);
+                    value = players + (players == 1 ? " PLAYER" : " PLAYERS");
+                    detail = rooms + (rooms == 1 ? " ROOM OPEN" : " ROOMS OPEN");
+                }
+            } catch (Exception ignored) {}
+            final String v = value, d = detail;
+            runOnUiThread(() -> { if (onlineValue != null) { onlineValue.setText(v); onlineDetail.setText(d); } });
+        }, "ttt2-online-info").start();
+    }
+
+    private void showOnlineInfo() {
+        new AlertDialog.Builder(this).setTitle("CATONIX Online")
+            .setMessage("The free online server for this port, run by CATONIX.\n\nIn the game: ONLINE MODE connects by itself. "
+                + "Then PLAYER MATCH: one player creates a room, the other searches and joins.\n\n"
+                + "Players need the same app version. Mobile data and Wi-Fi both work.")
+            .setPositiveButton("OK", null).show();
+        fetchOnline();
     }
 
     private LinearLayout.LayoutParams weighted(int h, int left) {
@@ -523,6 +694,8 @@ public class LauncherActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refresh();
+        refreshTiles();                                  // r50
+        fetchOnline();
         if (!entered) { entered = true; root.post(this::enter); }
         startLoops();
     }
@@ -594,6 +767,38 @@ public class LauncherActivity extends Activity {
             ar.start();
             loops.add(ar);
         }
+        // r50: the two pictures take turns (9 s each, 1.6 s crossfade) and the PLAY glow breathes
+        if (bg2 != null) {
+            bg2.setScaleX(BG_ZOOM); bg2.setScaleY(BG_ZOOM);
+            ValueAnimator swap = ValueAnimator.ofFloat(0f, 1f);
+            swap.setDuration(21200);
+            swap.setRepeatCount(ValueAnimator.INFINITE);
+            swap.setInterpolator(new LinearInterpolator());
+            swap.addUpdateListener(an -> {
+                float t = (float) an.getAnimatedValue() * 21.2f, a;
+                if (t < 9f) a = 0f;
+                else if (t < 10.6f) a = (t - 9f) / 1.6f;
+                else if (t < 19.6f) a = 1f;
+                else a = 1f - (t - 19.6f) / 1.6f;
+                bg2.setAlpha(a);
+                bg2.setTranslationX(bg.getTranslationX());
+                bg2.setTranslationY(bg.getTranslationY());
+            });
+            swap.start();
+            loops.add(swap);
+        }
+        if (playGlow != null) {
+            ObjectAnimator ga = ObjectAnimator.ofFloat(playGlow, View.ALPHA, 0.35f, 1f);
+            ObjectAnimator gs = ObjectAnimator.ofFloat(playGlow, View.SCALE_X, 0.96f, 1.10f);
+            for (ObjectAnimator a : new ObjectAnimator[] { ga, gs }) {
+                a.setDuration(1500);
+                a.setRepeatCount(ValueAnimator.INFINITE);
+                a.setRepeatMode(ValueAnimator.REVERSE);
+                a.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+                a.start();
+                loops.add(a);
+            }
+        }
         for (int i = 0; i < streaks.size(); i++) {
             final View s = streaks.get(i);
             final int idx = i;
@@ -631,8 +836,11 @@ public class LauncherActivity extends Activity {
         }
         if (bg == null || android.os.Build.VERSION.SDK_INT < 31) return;
         try {
-            if (on) bg.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(dp(18), dp(18), android.graphics.Shader.TileMode.MIRROR));
-            else bg.setRenderEffect(null);
+            for (ImageView v : new ImageView[] { bg, bg2 }) {
+                if (v == null) continue;
+                if (on) v.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(dp(18), dp(18), android.graphics.Shader.TileMode.MIRROR));
+                else v.setRenderEffect(null);
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -921,7 +1129,7 @@ public class LauncherActivity extends Activity {
         if (dlcCount() > 0) list.addView(actionRow("REMOVE DLC", "Takes the added DLC out of the game.", this::removeDlc), llp(-1, -2, 6));
         final String drv = prefs.getString("vk_driver", "");
         list.addView(actionRow("GPU DRIVER: " + (drv.isEmpty() ? "PHONE'S OWN" : drv.toUpperCase(java.util.Locale.ROOT)),
-            "A custom Vulkan driver (Turnip and others, as .zip) can run the game faster or smoother on Adreno GPUs. Import one, then pick it.",
+            "Adreno only: a custom Vulkan driver (.zip). On new Adreno phones the phone's own driver is usually the fastest (tested: Turnip was slower on Adreno 8xx). Try one only if the game has glitches or runs badly.",
             () -> chooseDriver(list)), llp(-1, -2, 6));
         list.addView(actionRow("EDIT TOUCH CONTROLS", "Move, resize and fade each on-screen button.", () -> startActivity(new Intent(this, ControlsEditorActivity.class))), llp(-1, -2, 6));
         // r39: costume test mode - every graphics cache off (slow), to find the white clothes.
@@ -958,11 +1166,12 @@ public class LauncherActivity extends Activity {
         items.add("+  Import a driver (.zip)...");
         if (!names.isEmpty()) items.add("-  Delete a driver...");
         new AlertDialog.Builder(this).setTitle("GPU driver").setItems(items.toArray(new String[0]), (d, which) -> {
-            if (which == 0) { prefs.edit().putString("vk_driver", "").apply(); toastStatus("GPU driver: the phone's own."); fillOptions(list); }
+            if (which == 0) { prefs.edit().putString("vk_driver", "").apply(); toastStatus("GPU driver: the phone's own."); if (list != null) fillOptions(list); refreshTiles(); }
             else if (which <= names.size()) {
                 prefs.edit().putString("vk_driver", names.get(which - 1)).apply();
                 toastStatus("GPU driver: " + names.get(which - 1) + " (if the game will not start, pick the phone's own again).");
-                fillOptions(list);
+                if (list != null) fillOptions(list);
+                refreshTiles();
             }
             else if (which == names.size() + 1) pick(PICK_DRIVER);
             else new AlertDialog.Builder(this).setTitle("Delete a driver").setItems(names.toArray(new String[0]), (d2, w2) -> {
@@ -970,7 +1179,8 @@ public class LauncherActivity extends Activity {
                 deleteTree(new java.io.File(driversDir(), n));
                 if (n.equals(prefs.getString("vk_driver", ""))) prefs.edit().putString("vk_driver", "").apply();
                 toastStatus("Deleted " + n + ".");
-                fillOptions(list);
+                if (list != null) fillOptions(list);
+                refreshTiles();
             }).show();
         }).show();
     }
@@ -1011,7 +1221,7 @@ public class LauncherActivity extends Activity {
                 result = "The driver could not be imported: " + ex.getMessage();
             }
             final String msg = result;
-            runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("GPU driver").setMessage(msg).setPositiveButton("OK", null).show());
+            runOnUiThread(() -> { refreshTiles(); new AlertDialog.Builder(this).setTitle("GPU driver").setMessage(msg).setPositiveButton("OK", null).show(); });
         }, "ttt2-driver").start();
     }
 
@@ -1215,6 +1425,7 @@ public class LauncherActivity extends Activity {
         tuItem.setSub(tu == null ? (folder != null ? "NOT NEEDED" : "NOT CHOSEN") : nameOf(tu, ""));
         final boolean ready = folder != null || (iso != null && tu != null);
         playItem.setSub(installing ? "PLEASE WAIT..." : ok ? (shadersBuilt(this) ? "READY TO FIGHT" : "READY  -  SHADERS: OPTIONS > TOOLS") : ready ? "TAP TO INSTALL" : "CHOOSE GAME + TITLE UPDATE FIRST");
+        if (headline != null) headline.setText(installing ? "INSTALLING..." : ok ? "READY TO FIGHT" : ready ? "INSTALL THE GAME" : "SET UP YOUR GAME");   // r50
         playItem.setAlpha(installing ? 0.5f : 1f);
         isoItem.setEnabled(!installing);
         tuItem.setEnabled(!installing);

@@ -3692,8 +3692,12 @@ private:
         D3D11_TEXTURE2D_DESC sd{};
         source->GetDesc(&sd);
         // The window's 16:9 area, whole pixels (texel for texel when it matches the render size).
+        // r50: TTT2_STRETCH=1 (launcher: DISPLAY -> Screen shape -> FULL SCREEN) stretches the picture over the whole window
+        // (no black bars on 19.5:9 / 20:9 phones; the picture is wider than the game drew it).
+        static const bool stretch = [] { const char* e = std::getenv("TTT2_STRETCH"); return e && *e == '1'; }();
         const float scale = std::min(float(bufW_) / 1280.0f, float(bufH_) / 720.0f);
-        const UINT vw = std::max(1u, UINT(std::lround(1280.0f * scale))), vh = std::max(1u, UINT(std::lround(720.0f * scale)));
+        const UINT vw = stretch ? std::max(1u, bufW_) : std::max(1u, UINT(std::lround(1280.0f * scale)));
+        const UINT vh = stretch ? std::max(1u, bufH_) : std::max(1u, UINT(std::lround(720.0f * scale)));
         const UINT vx = (bufW_ - std::min(vw, bufW_)) / 2, vy = (bufH_ - std::min(vh, bufH_)) / 2;
         const D3D11_VIEWPORT out{ float(vx), float(vy), float(vw), float(vh), 0, 1 };
         pictureArea_ = out;

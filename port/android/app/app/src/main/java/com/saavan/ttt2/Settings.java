@@ -66,6 +66,9 @@ final class Settings {
             "Display", "Resolution", "960x540",
             new String[] { "640x360", "960x540", "1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160" },
             new String[] { "360p (fastest)", "540p", "720p", "900p", "1080p", "1440p", "4K (slowest)" }));
+        // r50: fill the whole screen (stretched) instead of the game's 16:9 with black bars at the sides
+        ALL.add(env(D, "Screen shape", "16:9 is the game's own picture with black bars on wide phones. FULL SCREEN stretches it over the whole screen.",
+            "TTT2_STRETCH", "0", new String[] { "0", "1" }, new String[] { "16:9", "FULL SCREEN" }));
         ALL.add(ini(D, "Anti-aliasing", "Smooths jagged edges. SSAA draws the game 1.5x / 2x larger: very slow on phones.",
             "Display", "AntiAliasing", "0", range(0, 3), new String[] { "OFF", "SMAA", "SSAA 1.5X", "SSAA 2X" }));
         ALL.add(ini(D, "Sharpness", "Contrast adaptive sharpening of the scaled picture (helps lower resolutions).",
@@ -189,7 +192,7 @@ final class Settings {
      * shows every setting again for testing.
      */
     static final Set<String> BASIC = new HashSet<>(Arrays.asList(
-            "Resolution", "gfx_compat", "VSync", "Brightness", "FpsCounter", "Sharpness", "Shadows", "DepthOfField", "Bloom", "LightShafts", "Weather",
+            "Resolution", "TTT2_STRETCH", "gfx_compat", "VSync", "Brightness", "FpsCounter", "Sharpness", "Shadows", "DepthOfField", "Bloom", "LightShafts", "Weather",
             "QuickStart", "InputDelay",
             "Netcode", "CustomDelay", "CustomRollback", "RematchMenu",
             "touch", "full_screen", "touch_alpha", "touch_size",
