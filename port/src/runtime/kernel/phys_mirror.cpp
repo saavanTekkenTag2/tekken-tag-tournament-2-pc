@@ -43,6 +43,7 @@ uint8_t* CView(uint32_t chunk) { return g_mirrorBase + VIEW_C + size_t(chunk) * 
 // r45 bake trace: when the CPU last opened a chunk (same clock as gpu_hw's [bake-trace] lines)
 long long NowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 long long g_lastFillMs = 0;
+std::atomic<uint32_t> g_traceBake{ 0 };      // r46: the costume bake's physical address (0: not known yet)
 uint8_t* AView(uint32_t chunk) { return g_mirrorBase + VIEW_A + size_t(chunk) * CHUNK; }
 
 // Copy A -> C page by page, opening each page only once it is about to be written, so another
@@ -179,7 +180,8 @@ void PhysMirrorInvalidate(uint32_t start, uint32_t size)
         if (g_open[chunk]) { Close(chunk); closed = true; ++openChunks; }
     // r45 bake trace: a resolve the size of a costume bake (1024x1024) - were the CPU's reads of the last one still going on?
     static int traced = 0;
-    if (size == (8u << 20) && traced < 400)    // 1024x1024 (the costume bakes); not the 1280x720 frames
+    const uint32_t bake = g_traceBake.load(std::memory_order_relaxed);
+    if (bake && phys == (bake & 0x1FFFFFFFu) && traced < 400)    // r46: the costume bake only
     {
         ++traced;
         std::fprintf(stderr, "[bake-trace] %lld ms: GPU resolves into %08X (%u KB): %u of its %u chunks open in the CPU's view, last chunk opened %lld ms ago\n",
@@ -192,6 +194,8 @@ void PhysMirrorInvalidate(uint32_t start, uint32_t size)
         g_openList.swap(still);
     }
 }
+
+void PhysMirrorTraceBake(uint32_t dest) { g_traceBake.store(dest, std::memory_order_relaxed); }
 
 void PhysMirrorInvalidateAll()
 {

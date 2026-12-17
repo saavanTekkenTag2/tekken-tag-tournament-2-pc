@@ -250,6 +250,8 @@ inline void DiagAddSince(std::atomic<int64_t>& acc, uint64_t tsc0)
 // p109: DIAGNOSTIC BUILD A/B - Newest page by page (the d14-old windows of TTT2_DIAG_IX_AB=1).
 inline bool g_newestBlocksOff = false;
 
+void PhysMirrorTraceBake(uint32_t dest);   // phys_mirror.cpp (r46 bake trace)
+
 class DirtyTracker
 {
 public:
@@ -1926,6 +1928,7 @@ public:
             std::fprintf(stderr, "[bake-trace] %lld ms: CPU reads bake %08X (pass %u), resolved %.1f ms before\n",
                          (long long)DiagNowMs(), dest, diagBakeCount_.load() + 1, lastStagedAgeMs_);
         }
+        PhysMirrorTraceBake(dest);                                                   // r46
         diagBakeDest_ = dest; diagBakeSwap_ = swapRB; diagBakeAtMs_ = DiagNowMs();
         diagBakeCount_.fetch_add(1); diagGuestPending_ = true;
     }
@@ -2097,7 +2100,7 @@ public:
     // per bake. A stopgap until the bake trace ([bake-trace]) shows which access it orders.
     static int CostumeGuardMs()
     {
-        static const int ms = [] { const char* e = std::getenv("TTT2_COSTUME_GUARD"); return e && *e ? std::max(0, std::min(200, std::atoi(e))) : 30; }();
+        static const int ms = [] { const char* e = std::getenv("TTT2_COSTUME_GUARD"); return e && *e ? std::max(0, std::min(200, std::atoi(e))) : 0; }();   // r46: OFF (v1.0.8: no help)
         return ms;
     }
     uint32_t guardBake_ = 0;
@@ -2120,6 +2123,169 @@ public:
         if (traced++ < 300)
             std::fprintf(stderr, "[bake-trace] %lld ms: costume guard paused %d ms before texture %08X (pass %u)\n",
                          (long long)DiagNowMs(), ms, t.base, bake);
+    }
+
+    // r46 COSTUME SNAPSHOTS (TTT2_COSTUME_SNAP=1). Splits the speckled-costume bug in two without slowing the
+    // command processor (the r44 pictures did, and hid the bug): every costume texture upload (the CostumeGuard
+    // test) keeps a copy of what the GPU got; 1.5 s and 4 s later the same texture is decoded again from guest
+    // memory and compared, block by block. Log: [costume-snap]. Pictures (bakes folder, written by a background
+    // thread): snap_NN_<base>_gpu.bmp (the GPU's copy) and, when they differ, snap_NN_<base>_guest.bmp.
+    //  - GPU copy speckled, guest the same   -> the game's own data is speckled (bake / its CPU readback / mirror)
+    //  - GPU copy speckled, guest clean      -> a missed rewrite: the texture cache kept an old copy
+    //  - GPU copy clean, screen speckled     -> after the upload (the renderer's copy or sampling)
+    static bool CostumeSnapOn() { static const bool on = [] { const char* e = std::getenv("TTT2_COSTUME_SNAP"); return e && *e == '1'; }(); return on; }
+    bool CostumeCandidate(const Texture& t) const
+    {
+        const uint32_t dest = diagBakeDest_.load();
+        if (!dest || DiagNowMs() - diagBakeAtMs_.load() > 4000) return false;
+        const bool dxt = t.format == FMT_DXT1 || t.format == FMT_DXT2_3 || t.format == FMT_DXT4_5;
+        const uint64_t span = uint64_t(std::max(t.pitch, t.width)) * std::max(t.height, 1u) * 4;
+        const bool inBake = uint64_t(t.base) < uint64_t(dest) + 1024 * 1024 * 4 && uint64_t(dest) < uint64_t(t.base) + span;
+        return inBake || (dxt && t.width >= 256 && t.height >= 256);
+    }
+    static uint64_t SnapHash(const std::vector<uint8_t>& d)
+    {
+        uint64_t h = 1469598103934665603ull;
+        size_t i = 0;
+        for (; i + 8 <= d.size(); i += 8) { uint64_t v; std::memcpy(&v, &d[i], 8); h = (h ^ v) * 1099511628211ull; }
+        for (; i < d.size(); ++i) h = (h ^ d[i]) * 1099511628211ull;
+        return h;
+    }
+    struct SnapImage { DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN; UINT w = 0, h = 0, rowPitch = 0; std::vector<uint8_t> data; };
+    struct SnapUpload { SnapImage img; uint64_t hash = 0; int64_t atMs = 0; uint32_t bake = 0, uploads = 0, seq = 0; Texture t; };
+    struct SnapCheck { uint32_t base; int64_t dueMs; int round; };
+    std::unordered_map<uint32_t, SnapUpload> snapUploads_;          // texture base -> its latest upload (command processor)
+    std::deque<SnapCheck> snapChecks_;
+    std::unordered_set<uint32_t> snapPending_;
+    int snapSaved_ = 0;
+    struct SnapJob { std::string path; SnapImage img; };
+    // The writer's queue lives as long as the process (never destroyed: its thread may still wait on it at exit).
+    struct SnapQueue { std::mutex m; std::condition_variable cv; std::deque<SnapJob> jobs; };
+    static void SnapSave(const std::string& name, const SnapImage& img)
+    {
+        static SnapQueue* q = [] {
+            auto* nq = new SnapQueue;
+            std::thread([nq] {
+                for (;;)
+                {
+                    SnapJob job;
+                    {
+                        std::unique_lock<std::mutex> lock(nq->m);
+                        nq->cv.wait(lock, [nq] { return !nq->jobs.empty(); });
+                        job = std::move(nq->jobs.front());
+                        nq->jobs.pop_front();
+                    }
+                    SnapWrite(job.path, job.img);
+                }
+            }).detach();
+            return nq;
+        }();
+        const std::string dir = DiagDir();
+        if (dir.empty()) return;
+        {
+            std::lock_guard<std::mutex> lock(q->m);
+            if (q->jobs.size() > 16) return;                         // the writer is behind: drop, never wait
+            q->jobs.push_back({ dir + "/" + name, img });
+        }
+        q->cv.notify_one();
+    }
+    static void SnapWrite(const std::string& path, const SnapImage& s)
+    {
+        const UINT w = s.w, h = s.h;
+        if (!w || !h) return;
+        std::vector<uint8_t> rgba(size_t(w) * h * 4, 0);
+        if (s.format == DXGI_FORMAT_BC1_UNORM || s.format == DXGI_FORMAT_BC2_UNORM || s.format == DXGI_FORMAT_BC3_UNORM)
+        {
+            const int kind = s.format == DXGI_FORMAT_BC1_UNORM ? 1 : s.format == DXGI_FORMAT_BC2_UNORM ? 2 : 3;
+            const uint32_t blockBytes = kind == 1 ? 8 : 16;
+            for (uint32_t by = 0; by * 4 < h; ++by)
+                for (uint32_t bx = 0; bx * 4 < w; ++bx)
+                {
+                    const size_t at = size_t(by) * s.rowPitch + size_t(bx) * blockBytes;
+                    if (at + blockBytes > s.data.size()) continue;
+                    uint8_t px[16][4];
+                    DiagBcBlock(&s.data[at], kind, px);
+                    for (uint32_t i = 0; i < 16; ++i)
+                    {
+                        const uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                        if (x < w && y < h) std::memcpy(&rgba[(size_t(y) * w + x) * 4], px[i], 4);
+                    }
+                }
+        }
+        else if (s.format == DXGI_FORMAT_R8G8B8A8_UNORM)
+        {
+            for (uint32_t y = 0; y < h; ++y)
+                if (size_t(y) * s.rowPitch + size_t(w) * 4 <= s.data.size())
+                    std::memcpy(&rgba[size_t(y) * w * 4], &s.data[size_t(y) * s.rowPitch], size_t(w) * 4);
+        }
+        else return;
+        const uint32_t step = w >= 1024 ? 2 : 1, ow = w / step, oh = h / step;
+        std::vector<uint8_t> out(size_t(ow) * oh * 4);
+        for (uint32_t y = 0; y < oh; ++y)
+            for (uint32_t x = 0; x < ow; ++x)
+                std::memcpy(&out[(size_t(y) * ow + x) * 4], &rgba[(size_t(y) * step * w + x * step) * 4], 4);
+        DiagBmp(path, out.data(), int(ow), int(oh), false);
+    }
+    // UploadTexture: the base level as the GPU gets it.
+    void CostumeSnapUpload(const Texture& t, DXGI_FORMAT format, UINT w, UINT h, UINT rowPitch, const std::vector<uint8_t>& data)
+    {
+        if (!CostumeCandidate(t)) return;
+        SnapUpload& u = snapUploads_[t.base];
+        u.img.format = format; u.img.w = w; u.img.h = h; u.img.rowPitch = rowPitch; u.img.data = data;
+        u.hash = SnapHash(data); u.atMs = DiagNowMs(); u.bake = diagBakeCount_.load(); ++u.uploads; u.seq = dirty_.Current(); u.t = t;
+        static int logged = 0;
+        if (logged++ < 300)
+            std::fprintf(stderr, "[costume-snap] %lld ms: bake #%u: upload %u of tex %08X fmt %u %ux%u, hash %016llX\n",
+                         (long long)u.atMs, u.bake, u.uploads, t.base, t.format, t.width, t.height, (unsigned long long)u.hash);
+        if (snapPending_.insert(t.base).second) snapChecks_.push_back({ t.base, u.atMs + 1500, 1 });
+    }
+    // BindTexture: compare due textures with guest memory now.
+    void CostumeSnapPoll()
+    {
+        if (snapChecks_.empty() || snapChecks_.front().dueMs > DiagNowMs()) return;
+        const SnapCheck chk = snapChecks_.front();
+        snapChecks_.pop_front();
+        auto it = snapUploads_.find(chk.base);
+        if (it == snapUploads_.end()) { snapPending_.erase(chk.base); return; }
+        SnapUpload& u = it->second;
+        CachedTexture scratch;
+        SnapImage g;
+        std::vector<uint8_t> data;
+        DecodeForUpload(u.t, scratch, g.format, g.w, g.h, g.rowPitch, data);
+        const bool same = data.size() == u.img.data.size() && SnapHash(data) == u.hash;
+        uint32_t blocks = 0, differ = 0;
+        const uint32_t blockBytes = g.format == DXGI_FORMAT_BC1_UNORM ? 8 : 16;
+        if (data.size() == u.img.data.size())
+            for (size_t at = 0; at + blockBytes <= data.size(); at += blockBytes, ++blocks)
+                if (std::memcmp(&data[at], &u.img.data[at], blockBytes)) ++differ;
+        // Would the cache take it again? Pages written since the last sync (peeked, not reset) / newest sequence.
+        const uint32_t bytes = uint32_t(data.size());
+        const uint32_t first = u.t.base >> 12, last = uint32_t((uint64_t(u.t.base) + bytes + 4095) >> 12);
+        std::vector<PVOID> pages(size_t(last - first) + 1);
+        ULONG_PTR count = pages.size();
+        DWORD granularity = 0;
+        if (GetWriteWatch(0, g_base + (uint64_t(first) << 12), size_t(last - first) << 12, pages.data(), &count, &granularity) != 0) count = 0;
+        static int logged = 0;
+        if (logged++ < 300)
+            std::fprintf(stderr, "[costume-snap] %lld ms: tex %08X (bake #%u, %u uploads), %lld ms after its last upload: guest memory %s the GPU's copy"
+                         " (%u of %u blocks differ); pages written since the last sync %u, newest write %u vs upload %u (round %d)\n",
+                         (long long)DiagNowMs(), chk.base, u.bake, u.uploads, (long long)(DiagNowMs() - u.atMs),
+                         same ? "MATCHES" : "DIFFERS FROM", differ, blocks, unsigned(count), dirty_.Newest(u.t.base, bytes), u.seq, chk.round);
+        if (chk.round == 1 && snapSaved_ < 40)
+        {
+            char name[96];
+            std::snprintf(name, sizeof(name), "snap_%02d_%08X_gpu.bmp", snapSaved_, chk.base);
+            SnapSave(name, u.img);
+            if (!same)
+            {
+                g.data = std::move(data);
+                std::snprintf(name, sizeof(name), "snap_%02d_%08X_guest.bmp", snapSaved_, chk.base);
+                SnapSave(name, g);
+            }
+            ++snapSaved_;
+        }
+        if (chk.round == 1) snapChecks_.push_back({ chk.base, u.atMs + 4000, 2 });
+        else snapPending_.erase(chk.base);
     }
 #endif
 
@@ -6294,6 +6460,9 @@ private:
     // The frame log (framelog.trigger) notes where each bound texture came from.
     Bound BindTexture(const uint32_t* regs, uint32_t slot, bool array = false)
     {
+#ifdef __ANDROID__
+        if (CostumeSnapOn()) CostumeSnapPoll();                                    // r46
+#endif
         const Bound b = BindTextureFrom(regs, slot, array);
         if (g_gpuFrameNote)
         {
@@ -6658,6 +6827,7 @@ private:
 #ifdef __ANDROID__
         if (CostumeDumpOn() && !faces.empty()) DiagCostumeTexture(t, format, allocW, allocH, rowPitch, faces[0]);   // r44 diagnostic
         if (!faces.empty()) CostumeGuard(t);                                                                            // r45
+        if (CostumeSnapOn() && !faces.empty()) CostumeSnapUpload(t, format, allocW, allocH, rowPitch, faces[0]);      // r46
 #endif
         size_t total = 0;
         for (const auto& f : faces) total += f.size();

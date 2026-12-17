@@ -10,3 +10,5 @@ void PhysMirrorInit(uint8_t* base);
 void PhysMirrorInvalidate(uint32_t start, uint32_t size);
 // Close every open chunk (frame boundary): bounds staleness after CPU writes to the A view.
 void PhysMirrorInvalidateAll();
+// r46 bake trace: the costume bake's address (gpu_hw NoteBake); resolves into it are logged.
+void PhysMirrorTraceBake(uint32_t dest);
