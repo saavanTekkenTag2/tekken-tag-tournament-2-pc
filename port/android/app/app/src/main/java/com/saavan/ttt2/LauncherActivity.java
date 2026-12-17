@@ -975,12 +975,6 @@ public class LauncherActivity extends Activity {
         }).show();
     }
 
-    private static void deleteTree(java.io.File f) {
-        java.io.File[] kids = f.listFiles();
-        if (kids != null) for (java.io.File k : kids) deleteTree(k);
-        f.delete();
-    }
-
     /** A driver package (.zip: the driver's .so and meta.json) into the app's own storage (drivers can only load from there). */
     private void importDriver(Uri uri) {
         toastStatus("Importing the driver...");
