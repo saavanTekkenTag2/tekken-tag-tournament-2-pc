@@ -22,6 +22,7 @@
 #include "gpu_fps_overlay.h"
 #include "log_utf8.h"
 #include "android_affinity.h"
+#include "phys_mirror.h"            // r46b: PhysMirrorTraceBake (global, outside namespace ttt2_hw)
 #ifdef TTT2_NATIVE_VK
 #include "../../../android/vk/ttt2vk.h"
 #endif
@@ -249,8 +250,6 @@ inline void DiagAddSince(std::atomic<int64_t>& acc, uint64_t tsc0)
 
 // p109: DIAGNOSTIC BUILD A/B - Newest page by page (the d14-old windows of TTT2_DIAG_IX_AB=1).
 inline bool g_newestBlocksOff = false;
-
-void PhysMirrorTraceBake(uint32_t dest);   // phys_mirror.cpp (r46 bake trace)
 
 class DirtyTracker
 {
@@ -1928,7 +1927,7 @@ public:
             std::fprintf(stderr, "[bake-trace] %lld ms: CPU reads bake %08X (pass %u), resolved %.1f ms before\n",
                          (long long)DiagNowMs(), dest, diagBakeCount_.load() + 1, lastStagedAgeMs_);
         }
-        PhysMirrorTraceBake(dest);                                                   // r46
+        ::PhysMirrorTraceBake(dest);                                                 // r46
         diagBakeDest_ = dest; diagBakeSwap_ = swapRB; diagBakeAtMs_ = DiagNowMs();
         diagBakeCount_.fetch_add(1); diagGuestPending_ = true;
     }
