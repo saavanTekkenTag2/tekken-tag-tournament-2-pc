@@ -2,6 +2,7 @@
 // Durable Object (src/hub.js). GET /info answers the server list (JSON) - Cloudflare has no UDP for the Go server's
 // status query.
 import { HubCore } from "./hub.js";
+export { T6Room } from "./t6room.js";
 
 export class Hub {
   constructor(ctx, env) {
@@ -48,6 +49,9 @@ export class Hub {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    // Tekken 6 Android PLAY ONLINE: /t6/<4-digit room code>, one small relay per room (src/t6room.js)
+    const t6 = /^\/t6\/([0-9]{4,8})$/.exec(url.pathname);
+    if (t6 && env.T6ROOM) return env.T6ROOM.get(env.T6ROOM.idFromName("t6:" + t6[1])).fetch(request);
     if (url.pathname !== "/ws" && url.pathname !== "/info") return new Response("Not found", { status: 404 });
     const hub = env.HUB.get(env.HUB.idFromName("hub"));
     return hub.fetch(request);

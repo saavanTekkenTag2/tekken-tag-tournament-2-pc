@@ -7,9 +7,18 @@ compatibility_date = "2026-12-01"
 name = "HUB"
 class_name = "Hub"
 
+[[durable_objects.bindings]]
+name = "T6ROOM"
+class_name = "T6Room"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Hub"]
+
+# Tekken 6 Android PLAY ONLINE rooms (src/t6room.js)
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["T6Room"]
 
 [vars]
 NAME = "CATONIX Online"
