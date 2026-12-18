@@ -21,10 +21,13 @@ export class LiveCore {
   }
 
   // a phone's relay connection
-  open(ws, vip, name) {
+  // run: a random id per app launch; a new launch's sessions replace the old launch's (left listed when an app is
+  // closed without its relay closing), a reconnect of the same launch keeps them
+  open(ws, vip, name, run = "") {
     const old = this.peers.get(vip);
     if (old && old.ws !== ws) { try { old.ws.close(1000, "replaced"); } catch {} }
-    this.peers.set(vip, { ws, name, since: this.now() });
+    if (!old || old.run !== run) for (const [id, s] of this.sessions) if (s.vip === vip) this.sessions.delete(id);
+    this.peers.set(vip, { ws, name, run, since: this.now() });
   }
 
   close(ws, vip) {

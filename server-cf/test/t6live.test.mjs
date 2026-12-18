@@ -57,3 +57,15 @@ test("datagrams reach the other phone with the sender's address and ports", () =
   live.relay(host, new Uint8Array([0, 11, 0xf0, 1, 2, 3, 0, 1, 0, 1, 7, 7, 7])); // nobody there: dropped
   assert.equal(b.got.length, 1);
 });
+
+test("a new launch of the host's app drops its old sessions, a reconnect keeps them", () => {
+  const live = new LiveCore();
+  const a = new FakeWs(), b = new FakeWs();
+  live.open(a, host, "A", "run1");
+  live.open(b, guest, "B", "g");
+  live.request("POST", "/t6/live/create", null, { id: "8000000000000001", vip: host, key: "0".repeat(32), pub: 2 });
+  live.open(new FakeWs(), host, "A", "run1");
+  assert.match(live.request("GET", "/t6/live/search", q("vip=" + guest), null)[1], /^S 8000000000000001/);
+  live.open(new FakeWs(), host, "A", "run2");
+  assert.equal(live.request("GET", "/t6/live/search", q("vip=" + guest), null)[1], "");
+});

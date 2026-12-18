@@ -27,7 +27,7 @@ export class T6Room {
       const [client, server] = Object.values(pair);
       server.accept();
       try { server.binaryType = "arraybuffer"; } catch {}
-      this.live.open(server, vip, name);
+      this.live.open(server, vip, name, (url.searchParams.get("run") || "").slice(0, 32));
       server.addEventListener("message", (e) => {
         if (typeof e.data === "string") return; // "ping"
         this.live.relay(vip, new Uint8Array(e.data));
