@@ -29,7 +29,8 @@ export class T6Room {
       try { server.binaryType = "arraybuffer"; } catch {}
       this.live.open(server, vip, name, (url.searchParams.get("run") || "").slice(0, 32));
       server.addEventListener("message", (e) => {
-        if (typeof e.data === "string") return; // "ping"
+        // "ping" text: answered with "pong", so the phone can tell a stalled connection (mobile data) from a quiet one
+        if (typeof e.data === "string") { if (e.data === "ping") { try { server.send("pong"); } catch {} } return; }
         this.live.relay(vip, new Uint8Array(e.data));
       });
       const gone = () => this.live.close(server, vip);
