@@ -11,6 +11,8 @@
 //   to a phone:   len(2) src_vip(4) src_port(2) dst_port(2) payload
 const kMaxSessions = 500;
 const kMaxPayload = 1400;
+const kHoldMs = 15000; // a phone whose relay dropped keeps its place (and its sessions) this long
+const kHoldMessages = 256; // datagram messages kept for it meanwhile
 
 export class LiveCore {
   constructor(now = () => Date.now()) {
@@ -25,16 +27,33 @@ export class LiveCore {
   // closed without its relay closing), a reconnect of the same launch keeps them
   open(ws, vip, name, run = "") {
     const old = this.peers.get(vip);
-    if (old && old.ws !== ws) { try { old.ws.close(1000, "replaced"); } catch {} }
+    if (old && old.ws && old.ws !== ws) { try { old.ws.close(1000, "replaced"); } catch {} }
     if (!old || old.run !== run) for (const [id, s] of this.sessions) if (s.vip === vip) this.sessions.delete(id);
-    this.peers.set(vip, { ws, name, run, since: this.now() });
+    const held = old && old.run === run ? old.held : [];
+    this.peers.set(vip, { ws, name, run, since: this.now(), gone: 0, held: [] });
+    for (const m of held) { try { ws.send(m); } catch {} } // what arrived while it was reconnecting
   }
 
+  // a dropped relay keeps the phone's place for kHoldMs (mobile networks and server restarts drop it briefly)
   close(ws, vip) {
     const p = this.peers.get(vip);
     if (!p || p.ws !== ws) return;
-    this.peers.delete(vip);
-    for (const [id, s] of this.sessions) if (s.vip === vip) this.sessions.delete(id);
+    p.ws = null;
+    p.gone = this.now();
+  }
+
+  expire() {
+    const now = this.now();
+    for (const [vip, p] of this.peers) {
+      if (p.ws || now - p.gone < kHoldMs) continue;
+      this.peers.delete(vip);
+      for (const [id, s] of this.sessions) if (s.vip === vip) this.sessions.delete(id);
+    }
+  }
+
+  connected(vip) {
+    const p = this.peers.get(vip);
+    return !!p && (!!p.ws || this.now() - p.gone < kHoldMs);
   }
 
   // datagrams from vip: each goes to its destination's connection, with the sender's address
@@ -63,6 +82,10 @@ export class LiveCore {
       const msg = new Uint8Array(n);
       let o = 0;
       for (const f of frames) { msg.set(f, o); o += f.length; }
+      if (!p.ws) {
+        if (this.now() - p.gone < kHoldMs && p.held.length < kHoldMessages) p.held.push(msg);
+        continue;
+      }
       try { p.ws.send(msg); } catch {}
       this.stats.frames += frames.length;
       this.stats.bytes += n;
@@ -71,11 +94,12 @@ export class LiveCore {
 
   // the session API: [status, body]
   request(method, path, query, body) {
+    this.expire();
     if (method === "POST" && path === "/t6/live/create") {
       const b = body || {};
       if (!/^[0-9a-f]{16}$/.test(b.id || "") || !/^[0-9a-f]{8}$/.test(b.vip || "") || !/^[0-9a-f]{32}$/.test(b.key || ""))
         return [400, "bad session"];
-      if (!this.peers.has(b.vip)) return [409, "relay not connected"];
+      if (!this.connected(b.vip)) return [409, "relay not connected"];
       if (this.sessions.size >= kMaxSessions && !this.sessions.has(b.id)) return [503, "full"];
       const ctx = {}, props = {};
       for (const [k, v] of Object.entries(b.ctx || {})) if (/^\d+$/.test(k)) ctx[k] = Number(v) >>> 0;
@@ -100,7 +124,7 @@ export class LiveCore {
       const me = query.get("vip") || "";
       const lines = [];
       for (const x of this.sessions.values()) {
-        if (x.vip === me || x.fpub >= x.pub || !this.peers.has(x.vip)) continue;
+        if (x.vip === me || x.fpub >= x.pub || !this.connected(x.vip)) continue;
         lines.push(`S ${x.id} ${x.vip} ${x.key} ${x.pub} ${x.priv} ${x.fpub} ${x.fpriv} ${x.name}`);
         for (const [k, v] of Object.entries(x.ctx)) lines.push(`C ${k} ${v}`);
         for (const [k, v] of Object.entries(x.props)) lines.push(`P ${k} ${v}`);
@@ -112,6 +136,7 @@ export class LiveCore {
   }
 
   info() {
+    this.expire();
     return { players: this.peers.size, sessions: this.sessions.size, relayed: this.stats };
   }
 }

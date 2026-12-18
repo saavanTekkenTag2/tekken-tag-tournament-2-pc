@@ -30,7 +30,7 @@ test("a hosted session is found by another phone, joined, and hidden when full",
   live.request("POST", "/t6/live/join", null, { id: "80112233445566aa", n: 1 });
   assert.equal(live.request("GET", "/t6/live/search", q("vip=" + guest), null)[1], "", "full session hidden");
   live.close(a, host);
-  assert.equal(live.request("GET", "/t6/live/get", q("id=80112233445566aa"), null)[0], 404, "gone with its host");
+  assert.equal(live.request("GET", "/t6/live/get", q("id=80112233445566aa"), null)[0], 200, "kept while it may come back");
 });
 
 test("a session needs its host's relay connection", () => {
@@ -68,4 +68,23 @@ test("a new launch of the host's app drops its old sessions, a reconnect keeps t
   assert.match(live.request("GET", "/t6/live/search", q("vip=" + guest), null)[1], /^S 8000000000000001/);
   live.open(new FakeWs(), host, "A", "run2");
   assert.equal(live.request("GET", "/t6/live/search", q("vip=" + guest), null)[1], "");
+});
+
+test("a phone that drops and comes back gets what arrived meanwhile; one that stays away loses its sessions", () => {
+  let t = 0;
+  const live = new LiveCore(() => t);
+  const a = new FakeWs(), b = new FakeWs();
+  live.open(a, host, "A", "r");
+  live.open(b, guest, "B", "g");
+  live.request("POST", "/t6/live/create", null, { id: "8000000000000002", vip: host, key: "0".repeat(32), pub: 2 });
+  live.close(a, host);
+  t = 2000;
+  live.relay(guest, new Uint8Array([0, 9, 0xf0, 0xa1, 0xb2, 0xc3, 0x03, 0xe8, 0, 0, 5]));
+  const a2 = new FakeWs();
+  live.open(a2, host, "A", "r");
+  assert.equal(a2.got.length, 1, "held datagram delivered on reconnect");
+  assert.match(live.request("GET", "/t6/live/search", q("vip=" + guest), null)[1], /^S 8000000000000002/);
+  live.close(a2, host);
+  t = 20000;
+  assert.equal(live.request("GET", "/t6/live/search", q("vip=" + guest), null)[1], "", "gone after the hold");
 });
