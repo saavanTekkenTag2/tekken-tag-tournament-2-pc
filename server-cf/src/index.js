@@ -51,7 +51,9 @@ export default {
     const url = new URL(request.url);
     // Tekken 6 Android online lobby: /t6/rooms (list) and /t6/<room code> (play); every room in one object
     // (src/t6room.js)
-    if ((url.pathname === "/t6/rooms" || /^\/t6\/[0-9]{4,8}$/.test(url.pathname)) && env.T6ROOM)
+    // and the game's own ONLINE MODE: /t6/net (relay) and /t6/live/... (sessions), src/t6live.js
+    if ((url.pathname === "/t6/rooms" || /^\/t6\/[0-9]{4,8}$/.test(url.pathname) || url.pathname === "/t6/net" ||
+         url.pathname.startsWith("/t6/live/")) && env.T6ROOM)
       return env.T6ROOM.get(env.T6ROOM.idFromName("t6lobby")).fetch(request);
     if (url.pathname !== "/ws" && url.pathname !== "/info") return new Response("Not found", { status: 404 });
     const hub = env.HUB.get(env.HUB.idFromName("hub"));

@@ -5,6 +5,8 @@
 // Binary messages (controller input, a few bytes a frame) go from one phone to the other unchanged. Text messages
 // tell a phone what happens: "role 0" (host, player 1), "role 1" (player 2), "peer <name>", "left",
 // and errors before closing: "taken", "noroom", "badpass", "full". A phone may send "ping" text; it is ignored.
+import { LiveCore } from "./t6live.js";
+
 const kMaxRooms = 200;
 const kHostGraceMs = 20000; // a host who drops can come back to the room this long
 
@@ -12,6 +14,34 @@ export class T6Room {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.rooms = new Map(); // code -> {name, pass, seats:[ws|null, ws|null], names:["",""], hostGone:0}
+    this.live = new LiveCore(); // the game's own ONLINE MODE (src/t6live.js)
+  }
+
+  async liveFetch(request, url) {
+    if (url.pathname === "/t6/net") {
+      if (request.headers.get("Upgrade") !== "websocket") return new Response("Tekken 6 relay: connect from the game.", { status: 426 });
+      const vip = url.searchParams.get("vip") || "";
+      if (!/^f[0-9a-f]{7}$/.test(vip)) return new Response("bad address", { status: 400 });
+      const name = (url.searchParams.get("name") || "").slice(0, 20);
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      server.accept();
+      try { server.binaryType = "arraybuffer"; } catch {}
+      this.live.open(server, vip, name);
+      server.addEventListener("message", (e) => {
+        if (typeof e.data === "string") return; // "ping"
+        this.live.relay(vip, new Uint8Array(e.data));
+      });
+      const gone = () => this.live.close(server, vip);
+      server.addEventListener("close", gone);
+      server.addEventListener("error", gone);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    if (url.pathname === "/t6/live/info") return Response.json(this.live.info());
+    let body = null;
+    if (request.method === "POST") { try { body = await request.json(); } catch { body = null; } }
+    const [status, text] = this.live.request(request.method, url.pathname, url.searchParams, body);
+    return new Response(text, { status, headers: { "content-type": "text/plain" } });
   }
 
   list() {
@@ -34,6 +64,7 @@ export class T6Room {
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === "/t6/net" || url.pathname.startsWith("/t6/live/")) return this.liveFetch(request, url);
     if (url.pathname === "/t6/rooms") return Response.json({ rooms: this.list() });
     if (request.headers.get("Upgrade") !== "websocket") return new Response("Tekken 6 room: connect from the game.", { status: 426 });
     const code = url.pathname.split("/").pop();
