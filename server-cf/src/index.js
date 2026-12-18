@@ -49,9 +49,10 @@ export class Hub {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    // Tekken 6 Android PLAY ONLINE: /t6/<4-digit room code>, one small relay per room (src/t6room.js)
-    const t6 = /^\/t6\/([0-9]{4,8})$/.exec(url.pathname);
-    if (t6 && env.T6ROOM) return env.T6ROOM.get(env.T6ROOM.idFromName("t6:" + t6[1])).fetch(request);
+    // Tekken 6 Android online lobby: /t6/rooms (list) and /t6/<room code> (play); every room in one object
+    // (src/t6room.js)
+    if ((url.pathname === "/t6/rooms" || /^\/t6\/[0-9]{4,8}$/.test(url.pathname)) && env.T6ROOM)
+      return env.T6ROOM.get(env.T6ROOM.idFromName("t6lobby")).fetch(request);
     if (url.pathname !== "/ws" && url.pathname !== "/info") return new Response("Not found", { status: 404 });
     const hub = env.HUB.get(env.HUB.idFromName("hub"));
     return hub.fetch(request);

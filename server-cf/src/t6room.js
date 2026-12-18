@@ -1,42 +1,91 @@
-// CATONIX Tekken 6 netplay room relay (Android port, PLAY ONLINE). One Durable Object per room code: two phones
-// connect to wss://<host>/t6/<code>?role=host|join; every binary message from one is sent to the other unchanged
-// (controller input, a few bytes a frame). Text messages tell the phones what happens in the room:
-// "role 0" (you host, player 1), "role 1" (you joined, player 2), "peer" (the other player is in), "left", "full".
+// CATONIX Tekken 6 online lobby (Android port). One Durable Object holds every room, like the TTT2 server's sessions:
+//   GET /t6/rooms                                   -> {"rooms":[{"code","name","host","locked","players"}]}
+//   WS  /t6/<code>?role=host&name=&player=&pass=    create a room (pass empty = open to anyone)
+//   WS  /t6/<code>?role=join&player=&pass=          join it (pass needed only for a locked room)
+// Binary messages (controller input, a few bytes a frame) go from one phone to the other unchanged. Text messages
+// tell a phone what happens: "role 0" (host, player 1), "role 1" (player 2), "peer <name>", "left",
+// and errors before closing: "taken", "noroom", "badpass", "full". A phone may send "ping" text; it is ignored.
+const kMaxRooms = 200;
+const kHostGraceMs = 20000; // a host who drops can come back to the room this long
+
 export class T6Room {
   constructor(ctx, env) {
     this.ctx = ctx;
-    this.slots = [null, null]; // 0 host, 1 guest
+    this.rooms = new Map(); // code -> {name, pass, seats:[ws|null, ws|null], names:["",""], hostGone:0}
+  }
+
+  list() {
+    const now = Date.now();
+    const rooms = [];
+    for (const [code, r] of this.rooms) {
+      if (!r.seats[0] && now - r.hostGone > kHostGraceMs) { this.close(code); continue; }
+      rooms.push({ code, name: r.name, host: r.names[0], locked: r.pass !== "",
+                   players: (r.seats[0] ? 1 : 0) + (r.seats[1] ? 1 : 0) });
+    }
+    return rooms;
+  }
+
+  close(code) {
+    const r = this.rooms.get(code);
+    if (!r) return;
+    for (const ws of r.seats) if (ws) { try { ws.close(1000, "room closed"); } catch {} }
+    this.rooms.delete(code);
   }
 
   async fetch(request) {
-    if (request.headers.get("Upgrade") !== "websocket") return new Response("Tekken 6 room: connect from the game.", { status: 426 });
     const url = new URL(request.url);
-    const want = url.searchParams.get("role") === "join" ? 1 : 0;
+    if (url.pathname === "/t6/rooms") return Response.json({ rooms: this.list() });
+    if (request.headers.get("Upgrade") !== "websocket") return new Response("Tekken 6 room: connect from the game.", { status: 426 });
+    const code = url.pathname.split("/").pop();
+    const q = url.searchParams;
+    const host = q.get("role") !== "join";
+    const player = (q.get("player") || "PLAYER").slice(0, 20);
+    const pass = (q.get("pass") || "").slice(0, 32);
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
     try { server.binaryType = "arraybuffer"; } catch {}
-    // the wanted seat, or the other one if it is free (a host who reconnects, two "joins")
-    let slot = this.slots[want] ? (this.slots[1 - want] ? -1 : 1 - want) : want;
-    if (slot < 0) {
-      server.send("full");
-      server.close(1008, "room full");
+    const refuse = (why) => {
+      safeSend(server, why);
+      try { server.close(1008, why); } catch {}
       return new Response(null, { status: 101, webSocket: client });
+    };
+
+    this.list(); // drops rooms whose host is gone for good
+    let r = this.rooms.get(code);
+    let slot;
+    if (host) {
+      if (r && (r.seats[0] || r.pass !== pass)) return refuse("taken");
+      if (!r) {
+        if (this.rooms.size >= kMaxRooms) return refuse("full");
+        r = { name: (q.get("name") || player + "'s room").slice(0, 32), pass, seats: [null, null], names: ["", ""], hostGone: 0 };
+        this.rooms.set(code, r);
+      }
+      slot = 0;
+    } else {
+      if (!r || (!r.seats[0] && Date.now() - r.hostGone > kHostGraceMs)) return refuse("noroom");
+      if (r.pass !== "" && r.pass !== pass) return refuse("badpass");
+      if (r.seats[1]) return refuse("full");
+      slot = 1;
     }
-    this.slots[slot] = server;
-    server.send("role " + slot);
-    const other = this.slots[1 - slot];
-    if (other) { safeSend(other, "peer"); safeSend(server, "peer"); }
+    r.seats[slot] = server;
+    r.names[slot] = player;
+    safeSend(server, "role " + slot);
+    const other = r.seats[1 - slot];
+    if (other) { safeSend(other, "peer " + player); safeSend(server, "peer " + r.names[1 - slot]); }
+
     server.addEventListener("message", (e) => {
-      if (typeof e.data === "string") return;
-      const to = this.slots[1 - slot];
+      if (typeof e.data === "string") return; // "ping"
+      const to = r.seats[1 - slot];
       if (to) safeSend(to, e.data);
     });
     const gone = () => {
-      if (this.slots[slot] !== server) return;
-      this.slots[slot] = null;
-      const to = this.slots[1 - slot];
+      if (r.seats[slot] !== server) return;
+      r.seats[slot] = null;
+      if (slot === 0) r.hostGone = Date.now();
+      const to = r.seats[1 - slot];
       if (to) safeSend(to, "left");
+      if (!r.seats[0] && !r.seats[1]) this.rooms.delete(code);
     };
     server.addEventListener("close", gone);
     server.addEventListener("error", gone);
